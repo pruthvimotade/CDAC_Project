@@ -1,0 +1,6 @@
+ultralytics==8.4.219
+streamlit==1.67.0
+opencv-python>=4.8
+numpy>=1.26
+lap>=0.5.12
+imageio-ffmpeg>=0.6,<0.7

@@ -1,0 +1,75 @@
+[data-testid="stMainBlockContainer"] {
+    max-width: 76rem;
+    padding-top: 4.25rem;
+}
+
+.survey-hero {
+    box-sizing: border-box;
+    display: flex;
+    min-height: 17rem;
+    flex-direction: column;
+    justify-content: center;
+    padding: clamp(1.5rem, 5vw, 3.6rem);
+    overflow: hidden;
+    border: 1px solid #294942;
+    border-radius: 1.25rem;
+    background-color: #12322d;
+    background-image:
+        linear-gradient(90deg, #0d2825 0%, rgba(13, 40, 37, 0.94) 32%, rgba(13, 40, 37, 0.24) 100%),
+        var(--road-photo, linear-gradient(120deg, #0d2825, #48796c));
+    background-position: center, center 50%;
+    background-size: cover;
+    box-shadow: 0 0.7rem 1.5rem rgba(14, 38, 34, 0.12);
+    color: #fff;
+}
+
+.survey-hero h1 {
+    max-width: 20ch;
+    margin: 0;
+    padding: 0;
+    color: #fff;
+    font-size: clamp(2.05rem, 5vw, 3.5rem);
+    font-weight: 760;
+    letter-spacing: -0.045em;
+    line-height: 1.08;
+}
+
+.survey-hero p {
+    margin: 0.8rem 0 1.3rem;
+    color: #e1eeea;
+    font-size: 1.05rem;
+    line-height: 1.48;
+}
+
+.survey-hero ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.survey-hero li {
+    padding: 0.3rem 0.65rem;
+    border: 1px solid rgba(225, 238, 234, 0.34);
+    border-radius: 0.4rem;
+    background-color: rgba(11, 37, 33, 0.66);
+    color: #f4fbf8;
+    font-size: 0.82rem;
+    line-height: 1.35;
+}
+
+@media (max-width: 640px) {
+    [data-testid="stMainBlockContainer"] {
+        padding-top: 3.5rem;
+    }
+
+    .survey-hero {
+        min-height: 15rem;
+        background-image:
+            linear-gradient(90deg, rgba(13, 40, 37, 0.98), rgba(13, 40, 37, 0.67)),
+            var(--road-photo, linear-gradient(120deg, #0d2825, #48796c));
+        background-position: center, 64% center;
+    }
+}

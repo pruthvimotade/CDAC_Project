@@ -1,1 +1,114 @@
-# CDAC_Project
+# Dashcam Object Detection
+
+The CDAC pilot finds four roadside assets in car-mounted dashcam footage: **light poles, zebra crossings, guardrails, and speed breakers**. It uses the supplied YOLOv8 checkpoint, BoT-SORT for tracking, OpenCV for video processing, and Streamlit for review.
+
+The video workflow makes clip-level asset candidates. Reviewers verify each candidate against a timestamped evidence image. A candidate may be confirmed, corrected to another class, or excluded as a duplicate or false positive.
+
+## Run on a Mac
+
+From this project directory, use native Python 3.12 and install the requirements in a fresh virtual environment.
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m streamlit run app.py
+```
+
+On Windows, use `py -3.12 -m venv .venv` and use `.venv\Scripts\python.exe` for the last two commands. The app uses `models/roadside-balanced-v4.pt` and installs its FFmpeg runtime with the Python dependencies.
+
+## Process a video
+
+1. Upload a short original dashcam clip on the dashboard and run detection. Start with the default threshold to establish a baseline. **Preview first 8 seconds** makes an H.264 preview of common dashcam formats, including HEVC MP4. Detection uses the original uploaded recording.
+2. Open a candidate, inspect its evidence frame, and confirm it, correct its class, or exclude it. Confirm a physical object once per clip. For guardrails, use one record per visibly continuous segment. Review short tracks and interrupted tracks carefully.
+3. Download the annotated MP4 and the confirmed inventory with evidence. The evidence ZIP holds the CSV and JPEGs together. Download the candidate audit CSV to retain pending and excluded rows. Streamlit keeps reviews for the current session, so save the exports before closing it.
+4. The **Object counts** table at the bottom shows tracked candidates, confirmed assets, pending reviews, and exclusions for all four classes. Repeated sightings can create multiple candidates.
+
+The detector analyses every decoded source frame in order. The dashboard reports analysed frames and source FPS. More detail for distant assets comes from the input-size setting or from clearer source footage.
+
+In **Advanced detection settings**, use **Far-side poles (slower)** for a 960 px full-frame pass. With the balanced checkpoint, it matched 18 of 19 manually checked light-pole boxes across six highway frames, compared with 13 at 640 px. The 640 px default is faster and was checked on both four-class image test sets. Each mode checks all four classes in one pass.
+
+The CSV includes first, last, and best observations in seconds relative to the start of the uploaded clip. Its confidence field is the detector score for the best observation. Frame counts describe detections in the tracking output. Physical asset counts come from the review. The annotated preview uses a fixed output frame rate, so its playback times may differ from source timestamps on variable-frame-rate footage.
+
+You can also run the same video pipeline without Streamlit:
+
+```sh
+.venv/bin/python track_video.py input_videos/daylight.mp4 --output-dir output_videos/daylight-run
+```
+
+The output folder holds the annotated video, evidence JPEGs, and a baseline candidate CSV. Use a new or empty folder for each run.
+Add `--imgsz 960` to run the far-side pole mode.
+
+Pass a folder to process a collection sequentially:
+
+```sh
+.venv/bin/python track_video.py /path/to/dashcam-clips --output-dir output_videos/daylight-batch
+```
+
+The folder mode makes separate results for each clip and writes `batch_summary.csv` with candidate totals by class. Review each clip before treating those totals as counts of physical assets. A failed clip is listed in the summary and the runner continues with the next video.
+
+## Prepare one training dataset
+
+From the project root, merge the four supplied Roboflow exports into one YOLO detection dataset. Choose a new destination for the merge.
+
+```sh
+.venv/bin/python -m training.prepare_dataset "$HOME/Downloads/CDAC_V2" runs/combined-data
+.venv/bin/python -m training.train --data runs/combined-data/data.yaml --device cpu
+```
+
+The preparation step converts polygon annotations to enclosing boxes, remaps the four classes to the application's class IDs, and removes detected duplicate images and overlapping source files. The dataset report records these exclusions. Some nearby frames from the same drive can still appear in separate supplied splits, so use a complete independent drive to measure field performance.
+
+Use one label per physical light pole, covering its visible shaft, arms, and fixtures. Some supplied labels cover only the fixture or split a double-arm pole into pieces. Correct these cases and add fully labeled near-side, median, and opposite-side examples before judging a new production checkpoint. Check images from the single-class exports for other visible target assets that need labels. Keep comparison results for all four classes so gains on light poles can be checked alongside zebra crossing, speed breaker, and guardrail performance.
+
+The training command starts from the deployed checkpoint and saves a candidate in `runs/training/`. Use `--weights models/best.pt` to start from the original V2 checkpoint. Compare candidates on held-out video before deploying them.
+
+The balanced V4 deployment starts from the previous pole-focused model. A two-epoch CPU fine-tune used 108 speed-breaker images converted from the local TensorFlow records, 40 reviewed light-pole images, and 26 road-level crossing images. The run also used existing guardrail and other replay images, including hand-labeled dashcam poles. V4 applies 45% of the fine-tuning weight change to V3. On the 221-image comparison set, overall mAP50 moved from 45.1% to 49.9%. On the previous 300-image benchmark, it moved from 70.4% to 70.8%. The two checks use the same inputs for each checkpoint. The speed-breaker archives contain similarly named frames in both publisher splits, so verify generalization with complete new car-mounted dashcam clips.
+
+## Measure accuracy across dashcam conditions
+
+- First make a manual inventory on a short, **original** daylight clip. Record the class and an example timestamp for every physical asset. Compare the candidate and reviewed counts by class. Inspect both missed assets and duplicate IDs because those errors can cancel out in a total count.
+- Keep complete drives or road sections together when splitting training, validation, and testing. Use a separate route for the final check. Avoid counting adjacent frames of the same asset as independent test examples.
+- Collect hard examples from multiple areas. Include different pole designs, painted and galvanised barriers, faded or coloured markings, speed breaker profiles, glare, shadows, wet roads, and different camera heights. Include similar-looking markings and road features as negatives. Keep class definitions consistent across locations.
+- Report precision, recall, misses, duplicate counts, and false positives by class and route. Tune confidence on validation footage and use the held-out drives to check the chosen settings. The current checkpoint is the baseline for this comparison.
+
+In the supplied set, keep the consecutive `001819F` and `001821F` clips together. Use `001908F` for hill-curve guardrails, `002499F` for daylight highway guardrails and median light poles, and `002934F` for an urban crossing partly hidden by pedestrians. Keep `002946F` as a separate twilight stress test. Collect clear speed-breaker examples for a balanced benchmark.
+
+### Manual count comparison
+
+Save the four independently checked counts in a CSV:
+
+```csv
+class_name,count
+Zebra Crossing,0
+Guardrail,0
+Light Pole,0
+Speed Breaker,0
+```
+
+Replace the example counts with the manual counts from your video, then compare them with the candidate export:
+
+```sh
+.venv/bin/python -m src.evaluation output_videos/daylight-run/asset_candidates.csv manual_counts.csv
+```
+
+To compare the original predictions from Streamlit, use its candidate audit CSV. Use `--confirmed-only` with the reviewed inventory CSV to compare confirmed counts. Check evidence and timestamps for the cause of each discrepancy.
+
+### Field data for the next survey checks
+
+Chainage and guardrail length require a synchronized position log and verified pass-by times at both ends of a segment. The supplied recordings show coordinates in the image. Treat any locations transcribed from that display as approximate. Lamp status requires a night drive paired with the daytime pole inventory. Use the unpaired twilight recording to check visibility and glare.
+
+## Project structure
+
+| Path | Responsibility |
+| --- | --- |
+| `app.py` | Streamlit upload, detection results, review, and export |
+| `track_video.py` | Command-line video runner |
+| `config/` | Model path, display class names, and default confidence |
+| `src/` | Detection, video processing, inventory, and count comparison |
+| `assets/` | Dashboard styling and highway photograph |
+| `training/` | Combined dataset preparation and YOLOv8 fine-tuning |
+| `models/roadside-balanced-v4.pt` | Deployed four-class checkpoint fine-tuned with the local supplements |
+| `models/roadside-poles-v3.pt` | Previous four-class checkpoint with focused pole training |
+| `models/best.pt` | Original four-class V2 checkpoint |
+| `tests/` | Checks for the processing and inventory behavior |
+
+Run the automated checks with `.venv/bin/python -m unittest discover -s tests -v`.
