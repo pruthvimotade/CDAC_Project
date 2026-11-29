@@ -14,7 +14,7 @@ python3.12 -m venv .venv
 .venv/bin/python -m streamlit run app.py
 ```
 
-On Windows, use `py -3.12 -m venv .venv` and use `.venv\Scripts\python.exe` for the last two commands. The app uses `models/roadside-balanced-v4.pt` and installs its FFmpeg runtime with the Python dependencies.
+On Windows, use `py -3.12 -m venv .venv` and use `.venv\Scripts\python.exe` for the last two commands. The app uses `models/roadside-combined-v5.pt` and installs its FFmpeg runtime with the Python dependencies.
 
 ## Process a video
 
@@ -63,6 +63,8 @@ The training command starts from the deployed checkpoint and saves a candidate i
 
 The balanced V4 deployment starts from the previous pole-focused model. A two-epoch CPU fine-tune used 108 speed-breaker images converted from the local TensorFlow records, 40 reviewed light-pole images, and 26 road-level crossing images. The run also used existing guardrail and other replay images, including hand-labeled dashcam poles. V4 applies 45% of the fine-tuning weight change to V3. On the 221-image comparison set, overall mAP50 moved from 45.1% to 49.9%. On the previous 300-image benchmark, it moved from 70.4% to 70.8%. The two checks use the same inputs for each checkpoint. The speed-breaker archives contain similarly named frames in both publisher splits, so verify generalization with complete new car-mounted dashcam clips.
 
+The combined checkpoint uses three fine-tuning epochs at 640 px on 6,839 training images. The dataset combines the four original Roboflow exports, the two supplementary Roboflow exports, the Kaggle speed-breaker data, and reviewed dashcam frames. Validation and test retain eligible publisher splits after screening for overlap. On 1,383 test images at 960 px, the combined checkpoint measured 59.14% mAP50, 62.74% macro precision, and 63.65% macro recall. It matched 17 of 19 reviewed pole boxes across six dashcam frames at 0.30 confidence and IoU 0.50.
+
 ## Measure accuracy across dashcam conditions
 
 - First make a manual inventory on a short, **original** daylight clip. Record the class and an example timestamp for every physical asset. Compare the candidate and reviewed counts by class. Inspect both missed assets and duplicate IDs because those errors can cancel out in a total count.
@@ -106,7 +108,8 @@ Chainage and guardrail length require a synchronized position log and verified p
 | `src/` | Detection, video processing, inventory, and count comparison |
 | `assets/` | Dashboard styling and highway photograph |
 | `training/` | Combined dataset preparation and YOLOv8 fine-tuning |
-| `models/roadside-balanced-v4.pt` | Deployed four-class checkpoint fine-tuned with the local supplements |
+| `models/roadside-combined-v5.pt` | Active checkpoint fine-tuned on the combined seven exports and reviewed dashcam frames |
+| `models/roadside-balanced-v4.pt` | Previous checkpoint used to initialize the combined training run |
 | `models/roadside-poles-v3.pt` | Previous four-class checkpoint with focused pole training |
 | `models/best.pt` | Original four-class V2 checkpoint |
 | `tests/` | Checks for the processing and inventory behavior |
