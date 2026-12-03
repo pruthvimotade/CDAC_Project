@@ -1,0 +1,321 @@
+C-DAC INTERNSHIP PROJECT
+Multi-Object Detection on Roads Using Dashcam Videos and Deep Learning
+Team presentation guide
+
+01  PROJECT PURPOSE
+-------------------
+We built a road survey prototype for NHAI's Road Asset Management System
+(RAMS). A car-mounted dashcam records a drive. The app finds selected road
+assets, tracks them across frames, and gives the survey team an annotated
+video, a reviewable inventory, and a map of the drive when GPS is available.
+The current class IDs are 0 for zebra crossing, 1 for guardrail, 2 for
+light pole, and 3 for speed breaker. They are set in config/config.py.
+
+02  VERSION HISTORY
+-------------------
+V1 | Road surveillance prototype
+- Used pretrained YOLOv8n COCO weights to detect pedestrians and vehicles in road video.
+- Used a Python IoU tracker for pedestrian counts and filtered likely vehicle occupants with spatial rules.
+- Produced annotated videos in Streamlit and included a custom guardrail training workflow that needed trained weights.
+
+V2 | Roadside infrastructure inventory
+- Changed the target to four road assets and used the custom models/best.pt checkpoint.
+- Added image and video detection in Streamlit. The video path used BoT-SORT track IDs.
+- Exported the annotated video and inventory CSV so results could be inspected outside the app.
+
+V3 | Focus on light poles
+- Fine-tuned for pole detection while retaining the four road-asset classes.
+- Focused on difficult dashcam examples, including smaller poles and poles farther across the road.
+- Saved this checkpoint as models/roadside-poles-v3.pt. It became the starting point for V4.
+
+V4 | Balanced four-class detector
+- Added reviewed crossing, speed-breaker and light-pole examples with older examples from the four classes.
+- Fine-tuned for two epochs on CPU and published models/roadside-balanced-v4.pt.
+- The video survey offered a 960 px mode for distant poles and a review workflow for candidate counts.
+
+V5 | Combined training dataset
+- Combined the original and supplementary Roboflow exports, Kaggle speed-breaker data and reviewed dashcam frames.
+- Screened duplicates and overlap across splits, then fine-tuned the V4 checkpoint for three epochs at 640 px.
+- Saved models/roadside-combined-v5.pt, which supplies general asset predictions in the current V6 app.
+
+V6 | Guardrail specialist and the current video survey
+- Added models/guardrail-specialist.pt and combined its rail detections with useful V5 rail boxes before tracking.
+- Fixed the dashboard's inference size at 960 px for original dashcam video and automatically showed the annotated output.
+- Kept class counts and candidate review, including class corrections and duplicate or false-positive exclusions.
+
+V6 MAP EXTENSIONS | Current application
+- Added GPS extraction from the same video, then joined asset tracks to the route using video time.
+- Added approximate roadside markers, a 3D overview and offline locality names for India.
+- Added real OpenStreetMap streets, local OSRM matching, raw GPS comparison and timestamp-based journey playback.
+
+03  WHAT THE CURRENT APP DOES
+-----------------------------
+1. Upload the original dashcam video and choose Run survey. Streamlit stages
+   the clip locally. OpenCV decodes the source frames and reads details such
+   as frame size, frame rate and elapsed video time.
+2. The YOLOv8 detector predicts bounding boxes, asset classes and confidence
+   scores. The V5 checkpoint handles the four classes. The V6 specialist adds
+   guardrail boxes that the general detector may miss.
+3. BoT-SORT associates detections across frames and assigns track IDs.
+   Guardrail boxes from the two models are checked for overlap before the
+   guardrail tracker assigns IDs. This helps avoid counting the same rail
+   twice because two detectors found it in a single frame.
+4. The app makes an annotated MP4 and saves a timestamped evidence image for
+   each candidate. In Review asset candidates, confirm the class, correct it,
+   or exclude the candidate as a duplicate or false positive. For a guardrail,
+   use one inventory record per visibly continuous segment when reviewing it.
+5. The app extracts GPS from the same video and uses elapsed time to connect
+   detections with the journey. The map plots light poles, zebra crossings,
+   and speed breakers. Guardrails appear in the video, counts and review.
+6. The counts and map reflect the review. Export the annotated MP4, the
+   candidate audit CSV, the confirmed inventory CSV or its evidence ZIP, and
+   the route and assets in GeoJSON. Save the review exports before closing
+   the session if the team needs them later.
+
+04  MODEL, TRACKING AND VIDEO PROCESSING
+--------------------------------------
+YOLOv8 is the object detection model. During training it learns from images
+with class labels and bounding boxes. During a survey it returns a box and a
+score for each prediction. The current default confidence cutoff is 0.30.
+A higher cutoff filters weaker detections and can miss distant assets. The
+score is the model's confidence for a prediction. Field precision is measured
+by comparing predictions with labels on a test set.
+
+The general and guardrail models have different roles. V5 handles the shared
+four-class task. V6 adds a specialist prediction pass for rails. The app
+checks overlap between rail boxes using IoU, or intersection over union.
+IoU divides the area shared by two boxes by their combined area. BoT-SORT
+then associates the boxes over time. A track can break during occlusion or
+reappear with a new ID, so review is needed for a physical asset count.
+
+640 px and 960 px refer to the model's input size. The 960 px survey pass
+gives smaller objects more pixels at the cost of processing time. The source
+video can still be 2560 x 1440. The current dashboard uses CPU inference.
+An epoch is one pass through the training set. Training at 640 px and using
+the resulting weights for inference at 960 px are separate settings.
+
+OpenCV reads the frames with VideoCapture, handles image crops and resizing,
+and writes JPEG evidence. Ultralytics supplies the detection and tracking
+results used to draw the annotated video. FFmpeg, supplied through
+imageio-ffmpeg, encodes a browser-playable H.264 MP4. NumPy handles the image
+arrays and numerical operations. A constant-frame-rate preview can drift
+slightly from source timestamps on variable-frame-rate recordings.
+
+05  TRAINING DATA AND PREPARATION
+--------------------------------
+The original Roboflow Universe exports were four separate sources, one for
+each target class. The figures below are the original export counts. The
+URLs come from the export metadata. Availability depends on the publisher.
+
+  Guardrails, export v6        770 images
+  https://universe.roboflow.com/problemsfaced/guardrails-6ij6s/dataset/6
+  Light Pole, export v4        770 images
+  https://universe.roboflow.com/problemsfaced/light-pole-0nc1e/dataset/4
+  Speed breaker, export v8     765 images
+  https://universe.roboflow.com/problemsfaced/speed-breaker-bg6fh/dataset/8
+  Zebra Crossing, export v5    770 images
+  https://universe.roboflow.com/problemsfaced/zebra-crossing-jklgt/dataset/5
+
+Later sources used to broaden the four-class data included the following.
+
+  Merged Light Pole Dataset, 8,712 images in the publisher's export
+  https://universe.roboflow.com/light-poles/merged-light-pole-dataset-15uba
+  Supplementary Zebra Crossing dataset, 65 images in the publisher's export
+  https://universe.roboflow.com/zebra-crossing-xchbs/zebra-crossing
+  Kaggle Speed Breaker TensorFlow 416 data, with 2,930 records examined during
+  the combined-data preparation. The images and boxes were converted to YOLO.
+  https://www.kaggle.com/datasets/saktheeswaranswan/speed-breaker-tensorflow-416-size-objectdetection
+  Team-reviewed dashcam frames, including pole examples used to improve field coverage.
+
+For the specialist, the team added the Roboflow Guardrail Detection export.
+Bridge rails, metal guardrails and rusted guardrails map to the Guardrail
+class. Pipe rails and vertical fences are separate labels in the source.
+Concrete barriers and temporary sheet panels need their own training examples
+and field checks for reliable coverage.
+https://universe.roboflow.com/asano/guardrail_ditection3/dataset/3
+
+Data preparation uses one common class order. A source label such as
+street-light maps to Light Pole, and SpeedBreaker maps to Speed Breaker.
+Polygon labels are converted to bounding boxes where needed. The pipeline
+checks for repeated images and source overlap across splits. Background
+images help teach the detector about similar-looking scenes without a target.
+Train images update weights, validation images support training decisions,
+and test images measure performance after those decisions. For a field test,
+hold out complete drives because consecutive dashcam frames are very similar.
+
+V4 used 108 converted speed-breaker images, 40 reviewed light-pole images and
+26 road-level crossing images, alongside older examples used during the
+fine-tune. The deployed V4 weights incorporated 45% of the weight change
+from the two-epoch fine-tune on top of V3.
+
+V5 used three fine-tuning epochs at 640 px. The combined preparation report
+lists 6,834 training images, 1,535 validation images and 1,383 test images.
+The repository records 6,839 training images for the final V5 run, including
+reviewed dashcam frames. Keep the preparation count and final run count
+separate when explaining how many images were used.
+
+The V6 guardrail specialist started from V5, with 1,347 training images,
+396 validation images and 209 test images. The final run used four epochs,
+640 px input, batch size 8 and the AdamW optimizer on Apple Metal (MPS).
+The 1,347 training images included 838 from the supplemental guardrail export.
+
+06  WHAT THE EVALUATION NUMBERS MEAN
+-----------------------------------
+Precision measures the share of predicted objects that are correct. Recall
+measures the share of labeled objects the model finds. AP summarizes the
+precision-recall curve for a class. AP50 uses an IoU match requirement of
+0.50 between a prediction and a labeled box. mAP50 averages AP50 across the
+classes. mAP50-95 averages performance across IoU thresholds from 0.50 to
+0.95 in steps of 0.05, so it also tests how tightly the boxes fit.
+
+The V5 four-class checkpoint scored 59.14% mAP50, 62.74% macro precision,
+and 63.65% macro recall on 1,383 test images at 960 px. Macro means each
+class contributes equally to the average. The V6 guardrail specialist scored
+77.70% guardrail AP50 on its separate 209-image test set at 960 px. Its
+precision was 80.69% and its recall was 73.13% at 0.30 confidence. These
+results refer to the stated models and test sets. Counting accuracy on a new
+drive needs a manual list of actual assets, including any missed or repeated
+tracks. Location accuracy needs independent reference positions.
+
+07  GPS EXTRACTION AND ASSET LOCATIONS
+--------------------------------------
+The app first checks for timed GPS embedded in the video if ExifTool is
+available. It then looks for coordinates printed on the video. OpenCV crops
+the lower-left overlay for the F7N Elite profile. Our local OCR compares
+the shapes of digits and direction symbols, usually from one sampled frame
+per second. For a different overlay layout, the app can use Apple Vision
+on macOS or Tesseract if available. The parser reads latitude, longitude and
+the speed shown on the screen when it is legible.
+
+The extractor checks the coordinate ranges, keeps the source frame number
+and elapsed seconds, collapses consecutive duplicate positions, and flags
+suspicious jumps. The standalone extractor can export all attempted samples,
+the retained route and a quality summary. If a clip has no usable GPS, the
+annotated video and review are still available.
+
+The detector and GPS reader use the same elapsed video time. For a track, the
+app uses a suitable closest-encounter frame when visible and falls back to
+the best evidence frame. It estimates the camera's position between nearby
+GPS fixes. For a light pole, consistent screen-side evidence can tell us
+whether it appeared to the left or right of travel. Ambiguous sides stay
+unknown. The plotted geotag is approximate. A reliable physical asset
+coordinate would also need the distance and direction from the camera.
+
+08  STREET MAP, PLAYBACK AND EXTERNAL MAP DATA
+----------------------------------------------
+OpenStreetMap supplies road names, street geometry, buildings, parks, water
+and public place data. The tested street map uses a Geofabrik Western India
+extract cropped locally to a Pune-area network with Osmium. The project
+builds a local SQLite basemap with a spatial index. It also includes an India
+place-name index derived from the GISGeeks OpenStreetMap places extract.
+Those positions give nearby named context for route points and endpoints.
+
+OSRM means Open Source Routing Machine. It builds a road graph from the OSM
+extract and uses the chronological GPS trace to find likely road segments.
+The app keeps the original fixes, their matched positions, timestamps and
+OSRM's confidence. The blue line uses the matched road geometry. The raw
+GPS layer is available for comparison. Suspect gaps can split the matched
+route, and the playback marker pauses where a continuous match is missing.
+The routing service runs on the same machine on loopback port 5005.
+
+Leaflet draws the street map. Leaflet.markercluster groups nearby asset
+markers, and the map panel uses HTML, CSS and JavaScript for search, filters
+and playback. The controls include play/pause, a timeline, playback rate,
+vehicle speed, follow mode, zoom, fit route and fullscreen. Sync video can
+seek the annotated video where the browser permits the connection. PyDeck
+provides the optional 3D overview. Raised markers and side offsets help make
+the display readable. Satellite view requires separately authorized imagery.
+
+The project uses two kinds of map numbers. GPS positions count retained
+camera fixes used for the route. Tracks on map count eligible asset tracks
+with approximate locations. A group marker can represent multiple tracks.
+Several objects can be observed between two GPS updates, and a track ID can
+change when an object disappears and reappears. Confirmed assets reflect
+what the reviewer has verified in the inventory.
+
+09  TOOLS AND CODE TO KNOW BEFORE THE DEMO
+----------------------------------------
+Python 3.12 and Streamlit run the dashboard. Ultralytics 8.4.219 wraps YOLOv8
+and the tracker on top of PyTorch. OpenCV, NumPy and FFmpeg handle frame and
+video work. Optional OCR and metadata tools are ExifTool, Apple Vision and
+Tesseract. The runtime uses files, CSV, GeoJSON and local SQLite map data.
+
+  app.py                      Upload, review, counts and dashboard workflow
+  track_video.py              Command-line video detection and evidence
+  config/config.py            Current models, class IDs and defaults
+  src/detector.py             General and specialist detection
+  src/video_processor.py      Decode, track, annotate and retain evidence
+  training/                   Dataset preparation and fine-tuning commands
+  models/                     V2 to V6 checkpoints used by the project
+  extract_gps.py              Standalone GPS sample and route export
+  src/video_gps.py            Choose embedded GPS or on-screen OCR
+  src/observations.py         Join asset times to GPS positions
+  src/osm_basemap.py          Build the local OSM street geometry index
+  src/map_matching.py         Call local OSRM and preserve match results
+  src/journey_map.py          Street map, metrics and GeoJSON export
+  assets/journey/             Local browser map and playback controls
+
+Clone the repo and follow README.md to install dependencies and run the app.
+Run these commands from the repository folder on macOS.
+
+  python3.12 -m venv .venv
+  .venv/bin/python -m pip install -r requirements.txt
+  .venv/bin/python -m streamlit run app.py
+
+For the full street demo, prepare basemap.sqlite3 and an OSRM graph for the
+drive's region, then start local OSRM. The README has the full setup. The
+repository includes weights and map code. Use a separately available original
+video and local road graph for the demo. When a road match is unavailable,
+the map can still display a readable raw GPS trace and nearby place names.
+
+10  REFERENCE DEMO AND PRESENTATION SUMMARY
+------------------------------------------
+The reference video CDAC_1.mp4 is about two minutes long at 2560 x 1440 and
+30 fps. The extractor parsed 121 one-second samples and kept 25 GPS route
+positions. The raw route was 1.997 km. Local OSRM matched all 25 retained
+positions into a 1.992 km road route. The saved reference demo displayed
+96 mapped light-pole tracks. These are candidates for review. Browser
+checks verified map playback, video sync, filters, evidence and fullscreen.
+
+Demo order
+1. Upload an original clip and show the annotated video and class counts.
+2. Open an evidence frame and demonstrate one confirmation or correction.
+3. Open the Journey map, toggle Raw GPS, and play the matched route.
+4. Select an asset on the map and show its time, confidence and evidence.
+5. Show the inventory and GeoJSON downloads the survey team can use next.
+
+Short explanation to say in the presentation
+Our project helps a road survey team turn car dashcam video into an asset
+inventory. YOLOv8 detects light poles, crossings, speed breakers and
+guardrails. BoT-SORT follows each detection across frames, and the reviewer
+can confirm, correct or remove candidates with an evidence image. We read
+GPS from the same video and match the drive to OpenStreetMap roads using
+local OSRM. The map shows estimated asset positions and lets us replay the
+journey alongside the video. We began with pedestrian surveillance and
+developed it into a four-class road asset survey for NHAI.
+
+11  TECHNICAL REFERENCES
+------------------------
+Project README and run instructions
+https://github.com/pruthvimotade/CDAC_Project
+Ultralytics YOLOv8, tracking and evaluation
+https://docs.ultralytics.com/models/yolov8/
+https://docs.ultralytics.com/modes/track/
+https://docs.ultralytics.com/guides/yolo-performance-metrics/
+OpenCV video capture and processing
+https://docs.opencv.org/4.x/dd/d43/tutorial_py_video_display.html
+Streamlit documentation
+https://docs.streamlit.io/
+OpenStreetMap data and attribution
+https://www.openstreetmap.org/copyright
+Geofabrik Western India extract
+https://download.geofabrik.de/asia/india/western-zone.html
+OpenStreetMap India locality dataset processed by GISGeeks
+https://gisgeeks.com/datasets/india-osm-places-and-facilities
+OSRM Match API
+https://project-osrm.org/docs/v5.15.2/api/#match-service
+Leaflet and marker clustering
+https://leafletjs.com/reference.html
+https://github.com/Leaflet/Leaflet.markercluster
+PyDeck 3D map views
+https://deckgl.readthedocs.io/en/latest/
