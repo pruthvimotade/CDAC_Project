@@ -51,6 +51,7 @@ class DetectorDouble:
 
 class VideoProcessorTest(unittest.TestCase):
     def setUp(self):
+        self.guardrail_loader = self.enterContext(patch("src.video_processor.load_guardrail_model", return_value=None))
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.directory = Path(folder.name)
@@ -78,6 +79,43 @@ class VideoProcessorTest(unittest.TestCase):
             codec_probe.release()
             if not codec_available:
                 self.skipTest("No H.264 encoder installed")
+
+    def test_specialist_keeps_both_rails_and_preserves_other_classes(self):
+        import torch
+        from ultralytics.engine.results import Results
+
+        from config.config import CLASS_NAMES
+
+        self._require_h264()
+        self.guardrail_loader.return_value = SimpleNamespace(predict=lambda **args: [
+            Results(args["source"], "frame", {0: "Guardrail"}, boxes=torch.tensor([
+                [4, 20, 18, 35, 0.85, 0],
+            ]))
+        ])
+        callbacks = []
+
+        def track(**args):
+            raw = Results(args["source"], "frame", CLASS_NAMES, boxes=torch.tensor([
+                [23, 5, 35, 38, 0.85, 2],
+                [41, 20, 59, 35, 0.99, 1],
+            ]))
+            callbacks[0](SimpleNamespace(results=[raw]))
+            # The base tracker returns a pole but drops the right guardrail.
+            return [Results(args["source"], "frame", CLASS_NAMES, boxes=torch.tensor([
+                [23, 5, 35, 38, 1, 0.85, 2],
+            ]))]
+
+        base = SimpleNamespace(track=track, add_callback=lambda _, callback: callbacks.append(callback))
+        with patch("src.video_processor.load_model", return_value=base):
+            result = process_video(self.input_path, self.directory / "combined", image_size=960)
+
+        self.assertEqual(result.frame_counts["Guardrail"], 8)
+        self.assertEqual(result.frame_counts["Light Pole"], 4)
+        self.assertCountEqual([row.class_name for row in result.candidates], [
+            "Light Pole", "Guardrail", "Guardrail"
+        ])
+        self.assertEqual(len({row.track_id for row in result.candidates}), 3)
+        self.assertTrue(result.annotated_path.is_file())
 
     def test_video_evidence_and_independent_runs(self):
         self._require_h264()

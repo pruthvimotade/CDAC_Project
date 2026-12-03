@@ -15,8 +15,6 @@ import streamlit as st
 from config.config import (
     CLASS_NAMES,
     DEFAULT_CONFIDENCE,
-    DEFAULT_INFERENCE_SIZE,
-    INFERENCE_SIZES,
     PROJECT_DIR,
 )
 from src.inventory import CandidateReview, inventory_csv, inventory_status_counts
@@ -68,9 +66,7 @@ def stage_video(uploaded: UploadedFile, directory: Path) -> Path:
     return input_path
 
 
-def run_survey(
-    uploaded: UploadedFile, confidence: float, image_size: int = DEFAULT_INFERENCE_SIZE
-) -> SurveyRun:
+def run_survey(uploaded: UploadedFile, confidence: float) -> SurveyRun:
     directory = TemporaryDirectory(prefix="roadside-survey-")
     run_path = Path(directory.name)
     progress = st.progress(0)
@@ -92,7 +88,7 @@ def run_survey(
             input_path,
             run_path,
             confidence=confidence,
-            image_size=image_size,
+            image_size=960,
             progress=update_progress,
         )
         input_path.unlink(missing_ok=True)
@@ -136,10 +132,7 @@ def inventory_bundle(run: SurveyRun, contents: str, confirmed_ids: set[str]) -> 
 
 @st.fragment
 def show_video_preview(run: SurveyRun) -> None:
-    path = run.result.annotated_path
-    preview_default = path.stat().st_size <= 64 * 1024 * 1024
-    if st.checkbox("Show annotated video", value=preview_default):
-        st.video(str(path))
+    st.video(str(run.result.annotated_path))
 
     st.download_button(
         "Download annotated video",
@@ -263,13 +256,6 @@ def show_video_detection() -> None:
         st.subheader("Dashcam video survey")
         uploaded = st.file_uploader("Road video", type=["mp4", "avi", "mov", "mkv"])
         with st.expander("Advanced detection settings"):
-            image_size = st.selectbox(
-                "Model input size",
-                INFERENCE_SIZES,
-                index=INFERENCE_SIZES.index(DEFAULT_INFERENCE_SIZE),
-                format_func={640: "640 px · Standard", 960: "960 px · Far-side poles (slower)"}.__getitem__,
-                help="Use 960 px for distant poles. It takes longer and may miss more speed breakers.",
-            )
             confidence = st.slider(
                 "Detection confidence threshold", 0.10, 0.90, DEFAULT_CONFIDENCE, 0.05
             )
@@ -288,7 +274,7 @@ def show_video_detection() -> None:
             show_source_preview(uploaded, preview_requested)
             if run_requested:
                 try:
-                    run = run_survey(uploaded, confidence, image_size)
+                    run = run_survey(uploaded, confidence)
                     st.session_state.survey_run = run
                 except Exception as error:
                     st.error(f"Video processing failed. {error}")

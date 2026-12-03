@@ -25,7 +25,7 @@ On Windows, use `py -3.12 -m venv .venv` and use `.venv\Scripts\python.exe` for 
 
 The detector analyses every decoded source frame in order. The dashboard reports analysed frames and source FPS. More detail for distant assets comes from the input-size setting or from clearer source footage.
 
-In **Advanced detection settings**, use **Far-side poles (slower)** for a 960 px full-frame pass. With the balanced checkpoint, it matched 18 of 19 manually checked light-pole boxes across six highway frames, compared with 13 at 640 px. The 640 px default is faster and was checked on both four-class image test sets. Each mode checks all four classes in one pass.
+The dashboard processes video at a fixed 960 px input size and shows the annotated video automatically after processing. Guardrail detections from the specialist and V5 are merged before guardrail tracking. V5 supplies zebra crossings, light poles, and speed breakers.
 
 The CSV includes first, last, and best observations in seconds relative to the start of the uploaded clip. Its confidence field is the detector score for the best observation. Frame counts describe detections in the tracking output. Physical asset counts come from the review. The annotated preview uses a fixed output frame rate, so its playback times may differ from source timestamps on variable-frame-rate footage.
 
@@ -64,6 +64,12 @@ The training command starts from the deployed checkpoint and saves a candidate i
 The balanced V4 deployment starts from the previous pole-focused model. A two-epoch CPU fine-tune used 108 speed-breaker images converted from the local TensorFlow records, 40 reviewed light-pole images, and 26 road-level crossing images. The run also used existing guardrail and other replay images, including hand-labeled dashcam poles. V4 applies 45% of the fine-tuning weight change to V3. On the 221-image comparison set, overall mAP50 moved from 45.1% to 49.9%. On the previous 300-image benchmark, it moved from 70.4% to 70.8%. The two checks use the same inputs for each checkpoint. The speed-breaker archives contain similarly named frames in both publisher splits, so verify generalization with complete new car-mounted dashcam clips.
 
 The combined checkpoint uses three fine-tuning epochs at 640 px on 6,839 training images. The dataset combines the four original Roboflow exports, the two supplementary Roboflow exports, the Kaggle speed-breaker data, and reviewed dashcam frames. Validation and test retain eligible publisher splits after screening for overlap. On 1,383 test images at 960 px, the combined checkpoint measured 59.14% mAP50, 62.74% macro precision, and 63.65% macro recall. It matched 17 of 19 reviewed pole boxes across six dashcam frames at 0.30 confidence and IoU 0.50.
+
+### Guardrail specialist
+
+The specialist uses 1,347 training images, including 838 from the supplemental guardrail export, along with 396 validation and 209 test images after duplicate and split-overlap screening. The supplemental [guardrail export](https://universe.roboflow.com/asano/guardrail_ditection3/dataset/3) provides bridge-rail, metal-guardrail, rusted-guardrail, pipe-rail and vertical-fence labels. The first three types map to the app’s Guardrail class. The export has no concrete-barrier or temporary sheet-panel label. The bundled V6 specialist was fine-tuned from V5 for four epochs at 640 px, using batch size eight and AdamW.
+
+On 209 held-out images at 960 px, the specialist alone reached 77.70% guardrail AP50. V5 reached 57.41% on the same split. At 0.30 confidence, precision and recall were 80.69% and 73.13% for the specialist and 70.73% and 54.38% for V5. The video pipeline can use either model’s guardrail boxes before assigning guardrail track IDs.
 
 ## Measure accuracy across dashcam conditions
 
@@ -108,6 +114,7 @@ Chainage and guardrail length require a synchronized position log and verified p
 | `src/` | Detection, video processing, inventory, and count comparison |
 | `assets/` | Dashboard styling and highway photograph |
 | `training/` | Combined dataset preparation and YOLOv8 fine-tuning |
+| `models/guardrail-specialist.pt` | Supplemental detector for guardrails in the video workflow |
 | `models/roadside-combined-v5.pt` | Active checkpoint fine-tuned on the combined seven exports and reviewed dashcam frames |
 | `models/roadside-balanced-v4.pt` | Previous checkpoint used to initialize the combined training run |
 | `models/roadside-poles-v3.pt` | Previous four-class checkpoint with focused pole training |
