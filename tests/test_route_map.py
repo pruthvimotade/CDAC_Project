@@ -4,6 +4,7 @@ import json
 import unittest
 from base64 import b64decode
 
+from src.place_names import PlaceName, nearby_place
 from src.route_map import make_route_deck, read_route_csv
 
 _HEADER = "source_video,frame_number,elapsed_seconds,latitude,longitude,speed_kmh,suspicious_jump\n"
@@ -38,6 +39,21 @@ class RouteMapTest(unittest.TestCase):
         self.assertIsNone(deck.get("mapProvider"))
         self.assertTrue(deck["mapStyle"].startswith("data:application/json;base64,"))
         self.assertEqual(json.loads(b64decode(deck["mapStyle"].split(",", 1)[1]))["sources"], {})
+
+    def test_locality_labels_and_pitched_view_use_the_same_route(self):
+        route = read_route_csv(_HEADER + _START + _MIDDLE)
+        locality = PlaceName("Example Village", 12.3401, 45.67015)
+        far = PlaceName("Distant City", 14, 48, priority=4)
+        places = [far, locality]
+        self.assertEqual(nearby_place([45.6701, 12.3401], places), locality)
+        self.assertIsNone(nearby_place([45.6701, 12.3401], [far]))
+
+        deck = json.loads(make_route_deck(route, places=places, tilted=True).to_json())
+        self.assertGreater(deck["initialViewState"]["pitch"], 0)
+        layers = {layer["id"]: layer for layer in deck["layers"]}
+        self.assertEqual([row["label"] for row in layers["gps-place-labels"]["data"]], ["Example Village"])
+        self.assertIn("Near Example Village", layers["gps-endpoint-labels"]["data"][0]["details"])
+        self.assertEqual(layers["gps-route-path"]["data"][0]["path"][0], [45.6701, 12.3401])
 
     def test_rejects_missing_columns_and_malformed_values(self):
         for data, error in (

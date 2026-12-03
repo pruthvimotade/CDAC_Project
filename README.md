@@ -66,17 +66,38 @@ These are **camera positions at observation time**. The overlay publishes coordi
 
 ## Journey map
 
-Upload the original dashcam video and choose **Run survey**. The dashboard processes all four V6 asset classes and automatically reads the F7N Elite GPS overlay from the same video. The results show annotated playback, the original candidate review, class counts, and a street map of the travelled route with start and finish markers.
+Upload the original dashcam video and choose **Run survey**. The dashboard processes all four V6 asset classes and automatically reads GPS from the same video. The results show annotated playback, the original candidate review, class counts, and a map of the travelled route with start and finish markers.
 
-The map shows the drive's start, finish and direction of travel. Light poles, speed breakers and zebra crossings have separate symbols. Use **Review asset candidates** to confirm, correct or exclude entries. The map and **On map** counts update after each review. Guardrail tracks remain available in the annotated video, counts and review.
+The street map shows actual road, building, water and locality geometry from a local OpenStreetMap extract. **Matched road** shows the route returned by local OSRM. **Raw GPS** shows the original trace for comparison. The player moves along matched road segments using the dashcam timestamps and pauses the map indicator between unmatched segments. **Sync video** appears when the browser lets the map connect to the annotated video player.
+
+Light poles, speed breakers and zebra crossings have separate symbols and category filters. Search by asset ID or category and select a marker to see its estimated location, timestamp, score and evidence frame. **Confirmed assets** reflects the existing review, where you can confirm, correct or exclude entries. Guardrail tracks remain available in the annotated video, counts and review.
 
 The app uses the closest suitable tracked frame and interpolates between nearby GPS fixes. It estimates pole side from track boxes over several frames in a forward-facing video. With insufficient evidence it uses the observation time or leaves the side unknown. Roadside icon offsets depict side and have no measured lateral distance. Nearby tracks of the same type and side can share a numbered symbol.
 
 The dashboard checks timed embedded GPS if ExifTool is available, then tries the F7N overlay and decimal coordinates in the top or bottom of the frame. The alternate-layout reader uses Apple Vision through the macOS Command Line Tools, or Tesseract if available. Coordinates require hemisphere or latitude/longitude labels, or an explicit `GPS:` pair. Metadata support depends on the camera's recording format. The annotated video and review are available even when a clip has no usable GPS.
 
-The journey map uses an interactive local coordinate grid. It shows the recorded route, travel direction, and start and finish points without requesting street-map tiles from a third-party service.
+Use **Map view** to switch between the street map and an angled 3D view with raised asset pins. Pin heights and roadside offsets are visual guides. Start and finish markers show GPS coordinates and nearby locality names from the bundled [India place-name index](assets/india-place-names.md). The GeoJSON download includes raw samples, original and matched positions, match confidence, timestamped lines and approximate asset coordinates.
+
+**GPS positions** counts recorded route points after collapsing consecutive repeated coordinates. **Tracks on map** counts plotted asset tracks out of eligible tracks. Tracking may assign multiple IDs to a physical asset, and nearby tracks can share one numbered marker.
 
 Set `DASHCAM_DEMO_DIR` to a saved local survey directory to preload a demonstration. It contains `survey.json`, `roadside_annotated.mp4`, `asset_candidates.csv`, `evidence/` and the standalone extractor's `gps/` outputs. Regular uploads need only the video.
+
+### Prepare a local road network
+
+On macOS, install `osrm-backend` and `osmium-tool` with Homebrew. Download a [Geofabrik OpenStreetMap extract](https://download.geofabrik.de/) for the region you want to survey. Build the basemap and OSRM graph from the same `.osm.pbf` file. The current local demo uses a Pune-area extract from the Western India download.
+
+```sh
+mkdir -p output_videos/map-data
+.venv/bin/python -m src.osm_basemap output_videos/map-data/region.osm.pbf
+osrm-extract -p "$(brew --prefix osrm-backend)/share/osrm/profiles/car.lua" output_videos/map-data/region.osm.pbf
+osrm-partition output_videos/map-data/region.osrm
+osrm-customize output_videos/map-data/region.osrm
+osrm-routed --algorithm mld --ip 127.0.0.1 --port 5005 output_videos/map-data/region.osrm
+```
+
+Keep OSRM running while using Streamlit. The app checks `output_videos/map-data/basemap.sqlite3` and `http://127.0.0.1:5005` by default. Set `DASHCAM_OSM_DB` for another local basemap and `DASHCAM_OSRM_URL` for another loopback routing service. The app keeps raw GPS and the asset inventory available outside the prepared area or when OSRM is unavailable. For satellite mode, set `DASHCAM_SATELLITE_TILES` to the loopback XYZ URL of imagery you are authorized to serve, such as `http://127.0.0.1:8080/{z}/{x}/{y}.png`.
+
+Street geometry is © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). The generated basemap retains selected road, building, water, park, and landmark geometries from the supplied extract. The map renders those public vectors locally with Leaflet.
 
 ## Prepare one training dataset
 

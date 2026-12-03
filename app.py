@@ -26,8 +26,9 @@ from config.config import (
 from src.asset_placement import MAP_ASSET_CLASSES
 from src.gps import GpsSample, RoutePoint, build_route, parse_sample
 from src.inventory import CandidateReview, inventory_csv, inventory_status_counts
+from src.journey_map import show_journey_map
 from src.observations import AssetObservation, map_observations, read_saved_candidates
-from src.route_map import read_route_csv, show_route_map
+from src.route_map import read_route_csv
 from src.video_gps import read_video_gps
 from src.video_processor import VideoResult, process_video
 
@@ -322,7 +323,8 @@ def show_video_detection() -> None:
         samples = getattr(run, "gps_samples", [])
         observations = map_observations(run.result.candidates, run.reviews, route, samples)
         show_counts(run, observations)
-        show_route_map(route, observations, getattr(run, "gps_source", ""))
+        show_journey_map(route, observations, run.reviews, samples,
+                         run.result.frames_processed / run.result.fps, getattr(run, "gps_source", ""), run.source_name)
 
 
 def main() -> None:

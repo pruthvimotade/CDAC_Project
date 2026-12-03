@@ -71,13 +71,21 @@ class ObservationTest(unittest.TestCase):
         deck = json.loads(make_route_deck(self.route, observations).to_json())
         layer = next(layer for layer in deck["layers"] if layer["id"] == "gps-asset-observations")
         self.assertEqual(layer["@@type"], "IconLayer")
-        markers = {marker["label"] + str(marker["offset"]): marker for marker in layer["data"]}
+        markers = {marker["label"]: marker for marker in layer["data"]}
         self.assertEqual(sum(marker["track_count"] for marker in markers.values()), 5)
-        left = markers["Light Pole × 2[-24.0, -0.0]"]
-        right = markers["Light Pole[24.0, 0.0]"]
+        left = markers["Light Pole × 2"]
+        right = markers["Light Pole"]
+        self.assertLess(left["position"][0], left["anchor"][0])
+        self.assertGreater(right["position"][0], right["anchor"][0])
         self.assertIn("Left of travel", left["details"])
         self.assertIn("Right of travel", right["details"])
-        self.assertNotEqual(markers["Speed Breaker[0, 0]"]["icon"], markers["Zebra Crossing[0, 0]"]["icon"])
+        self.assertEqual(markers["Speed Breaker"]["position"], markers["Speed Breaker"]["anchor"])
+        self.assertNotEqual(markers["Speed Breaker"]["icon"], markers["Zebra Crossing"]["icon"])
+
+        tilted = json.loads(make_route_deck(self.route, observations, tilted=True).to_json())
+        raised = next(layer["data"] for layer in tilted["layers"] if layer["id"] == "gps-raised-pins")
+        self.assertTrue(all(marker["position"][:2] == marker["ground"] and marker["position"][2] > 0 for marker in raised))
+        self.assertEqual([marker["ground"] for marker in raised], [marker["position"] for marker in layer["data"]])
 
 
 class PlacementEvidenceTest(unittest.TestCase):

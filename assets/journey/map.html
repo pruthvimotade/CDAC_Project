@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: http://localhost:* http://127.0.0.1:*">
+  <title>Survey route and assets</title>
+  <!--STYLE-->
+</head>
+<body>
+  <section id="survey" aria-label="Survey map and playback">
+    <div class="map-bar">
+      <div class="segmented" aria-label="Basemap">
+        <button id="street" type="button" aria-pressed="true">Street</button>
+        <button id="satellite" type="button" aria-pressed="false" title="Requires locally served authorized imagery">Satellite</button>
+      </div>
+      <div class="map-actions">
+        <button id="reset" type="button">Fit route</button>
+        <button id="fullscreen" type="button">Fullscreen</button>
+      </div>
+    </div>
+    <div id="map" aria-label="Geographic survey route"></div>
+    <div class="route-controls" aria-label="Route layers">
+      <label><input id="matched-toggle" type="checkbox" checked> <span class="swatch matched"></span> Matched road</label>
+      <label><input id="raw-toggle" type="checkbox"> <span class="swatch raw"></span> Raw GPS</label>
+      <span id="route-info" role="status"></span>
+    </div>
+    <div class="playback">
+      <button id="play" class="primary" type="button">Play</button>
+      <label class="timeline" aria-label="Journey time">
+        <span><strong>Journey playback</strong> <output id="time"></output></span>
+        <input id="seek" type="range" min="0" max="0" value="0" step="0.05" aria-label="Journey timestamp">
+      </label>
+      <label class="speed-control">Playback rate <select id="rate" aria-label="Playback speed">
+        <option value="0.5">0.5×</option><option value="1" selected>1×</option>
+        <option value="2">2×</option><option value="4">4×</option>
+      </select></label>
+      <output id="vehicle-speed" class="vehicle-speed" aria-label="Displayed vehicle speed"></output>
+      <label><input id="follow" type="checkbox"> Follow</label>
+      <label id="sync-label" hidden><input id="sync" type="checkbox"> Sync video</label>
+    </div>
+    <div class="inventory">
+      <section aria-label="Asset layers and search">
+        <h2>Asset layers</h2>
+        <div id="categories" class="categories"></div>
+        <label class="search-label" for="asset-search">Find an asset</label>
+        <input id="asset-search" type="search" placeholder="Search by ID or category">
+        <div id="search-results" aria-label="Matching assets"></div>
+      </section>
+      <section id="asset" aria-live="polite" aria-label="Selected asset">
+        <h2>Selected asset</h2>
+        <p>Select a marker or find an asset by ID.</p>
+      </section>
+    </div>
+  </section>
+  <script id="survey-data" type="application/json"><!--DATA--></script>
+  <!--SCRIPT-->
+</body>
+</html>
