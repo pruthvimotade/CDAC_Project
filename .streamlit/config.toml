@@ -3,7 +3,7 @@ maxUploadSize = 512
 
 [theme]
 base = "dark"
-primaryColor = "#16766C"
-backgroundColor = "#0E151D"
-secondaryBackgroundColor = "#192530"
+primaryColor = "#287C73"
+backgroundColor = "#0C161E"
+secondaryBackgroundColor = "#172932"
 textColor = "#EDF5F6"

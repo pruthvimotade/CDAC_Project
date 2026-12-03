@@ -3,6 +3,8 @@ from pathlib import Path
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 MODEL_PATH = PROJECT_DIR / "models" / "roadside-combined-v5.pt"
+GUARDRAIL_MODEL_PATH = PROJECT_DIR / "models" / "guardrail-specialist.pt"
+GUARDRAIL_CLASS_ID = 1
 
 # All bundled four-class checkpoints use this class order.
 CLASS_NAMES = {

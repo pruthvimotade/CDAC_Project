@@ -12,8 +12,15 @@ from tempfile import TemporaryDirectory, TemporaryFile
 import cv2
 import numpy as np
 
-from config.config import CLASS_NAMES, DEFAULT_CONFIDENCE, DEFAULT_INFERENCE_SIZE, INFERENCE_SIZES
-from src.detector import load_model, validate_confidence
+from config.config import (
+    CLASS_NAMES,
+    DEFAULT_CONFIDENCE,
+    DEFAULT_INFERENCE_SIZE,
+    GUARDRAIL_CLASS_ID,
+    INFERENCE_SIZES,
+)
+from src.asset_placement import MAP_ASSET_CLASSES, PlacementEvidence
+from src.detector import GuardrailVideoTracker, load_guardrail_model, load_model, validate_confidence
 from src.inventory import AssetCandidate
 
 
@@ -40,6 +47,7 @@ class _Track:
     first_seen_s: float
     last_seen_s: float
     classes: dict[int, _Evidence] = field(default_factory=dict)
+    placements: dict[int, PlacementEvidence] = field(default_factory=dict)
 
 
 def _write_evidence(
@@ -70,7 +78,7 @@ def _write_evidence(
     path.write_bytes(jpg.tobytes())
 
 
-def _record_frame(result, frame, time_s, tracks, frame_counts, scratch_dir):
+def _record_frame(result, frame, time_s, tracks, frame_counts, scratch_dir, track_id_offset=0):
     boxes = result.boxes
     if boxes is None or not len(boxes):
         return
@@ -82,18 +90,25 @@ def _record_frame(result, frame, time_s, tracks, frame_counts, scratch_dir):
     if boxes.id is None:
         return
 
+    height, width = frame.shape[:2]
     for track_id, class_id, score, xyxy in zip(
         boxes.id.int().tolist(), class_ids, boxes.conf.tolist(), boxes.xyxy.tolist()
     ):
+        track_id += track_id_offset
         track = tracks.setdefault(track_id, _Track(time_s, time_s))
         track.last_seen_s = time_s
+        class_name = CLASS_NAMES[class_id]
+        if class_name in MAP_ASSET_CLASSES:
+            if class_id not in track.placements:
+                track.placements[class_id] = PlacementEvidence()
+            track.placements[class_id].observe(class_name, xyxy, time_s, width, height)
         previous = track.classes.get(class_id)
         if previous is not None and previous.confidence >= score:
             previous.observations += 1
             continue
 
         evidence = scratch_dir / f"{track_id}-{class_id}.jpg"
-        _write_evidence(frame, xyxy, CLASS_NAMES[class_id], score, evidence)
+        _write_evidence(frame, xyxy, class_name, score, evidence)
         hits = 1 if previous is None else previous.observations + 1
         track.classes[class_id] = _Evidence(time_s, score, evidence, hits)
 
@@ -108,6 +123,7 @@ def _finalize_candidates(tracks: dict[int, _Track], evidence_dir: Path) -> list[
         candidate_id = f"T{track_id:05d}"
         evidence_path = evidence_dir / f"{candidate_id}.jpg"
         evidence.path.rename(evidence_path)
+        placement = track.placements.get(class_id)
         candidates.append(
             AssetCandidate(
                 candidate_id=candidate_id,
@@ -119,6 +135,7 @@ def _finalize_candidates(tracks: dict[int, _Track], evidence_dir: Path) -> list[
                 confidence=evidence.confidence,
                 hits=evidence.observations,
                 evidence_path=evidence_path,
+                placement=placement.estimate() if placement is not None else None,
             )
         )
     return candidates
@@ -259,6 +276,18 @@ def _encode_video(capture, first_frame, fps, output, scratch_dir, progress, conf
     reported_frames = capture.get(cv2.CAP_PROP_FRAME_COUNT)
     total_frames = int(reported_frames) if math.isfinite(reported_frames) and reported_frames > 0 else 0
     model = load_model()
+    guardrail_model = load_guardrail_model()
+    guardrail_tracker = GuardrailVideoTracker(guardrail_model) if guardrail_model is not None else None
+    base_boxes = None
+
+    def capture_detections(predictor):
+        nonlocal base_boxes
+        base_boxes = predictor.results[0].boxes
+
+    if guardrail_tracker is not None:
+        # Run before YOLO installs its tracking callback so disjoint rails remain
+        # available even when the four-class tracker drops a detection.
+        model.add_callback("on_predict_postprocess_end", capture_detections)
     tracks: dict[int, _Track] = {}
     frame_counts = dict.fromkeys(CLASS_NAMES.values(), 0)
     first_ms = capture.get(cv2.CAP_PROP_POS_MSEC)
@@ -282,8 +311,20 @@ def _encode_video(capture, first_frame, fps, output, scratch_dir, progress, conf
                 source=frame, tracker="botsort.yaml", persist=True, conf=confidence,
                 iou=0.50, imgsz=image_size, verbose=False, device="cpu"
             )[0]
-            _record_frame(result, frame, time_s, tracks, frame_counts, scratch_dir)
-            write_frame(result.plot())
+            if guardrail_tracker is None:
+                _record_frame(result, frame, time_s, tracks, frame_counts, scratch_dir)
+                annotated = result.plot()
+            else:
+                rails, tracked_rails = guardrail_tracker.track(frame, base_boxes, confidence, image_size)
+                if result.boxes is not None:
+                    result = result[result.boxes.cls != GUARDRAIL_CLASS_ID]
+                _record_frame(result, frame, time_s, tracks, frame_counts, scratch_dir)
+                _record_frame(
+                    tracked_rails, frame, time_s, tracks, frame_counts, scratch_dir,
+                    track_id_offset=1_000_000,
+                )
+                annotated = rails.plot(img=result.plot())
+            write_frame(annotated)
             frames_processed += 1
             if progress is not None:
                 progress(frames_processed, total_frames)
