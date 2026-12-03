@@ -2,6 +2,12 @@ C-DAC INTERNSHIP PROJECT
 Multi-Object Detection on Roads Using Dashcam Videos and Deep Learning
 Team presentation guide
 
+HOW TO USE THIS GUIDE
+Read the version history and main pipeline first. Use the worked examples
+to explain the results and Section 11 to practice likely questions.
+Slide-ready pipeline diagram on GitHub
+https://github.com/pruthvimotade/CDAC_Project/blob/main/assets/project-pipeline.png
+
 01  PROJECT PURPOSE
 -------------------
 We built a road survey prototype for NHAI's Road Asset Management System
@@ -10,6 +16,13 @@ assets, tracks them across frames, and gives the survey team an annotated
 video, a reviewable inventory, and a map of the drive when GPS is available.
 The current class IDs are 0 for zebra crossing, 1 for guardrail, 2 for
 light pole, and 3 for speed breaker. They are set in config/config.py.
+
+Why this helps with a road survey
+Instead of searching a long recording by hand, a reviewer can jump to the
+best evidence frame for each candidate. The video records what was visible,
+the inventory records what the reviewer confirmed, and the map gives the
+location context for the drive. Each output answers a different survey
+question. A pilot can use these records to plan follow-up field inspections.
 
 02  VERSION HISTORY
 -------------------
@@ -50,6 +63,33 @@ V6 MAP EXTENSIONS | Current application
 
 03  WHAT THE CURRENT APP DOES
 -----------------------------
+
+                         [Original dashcam video]
+                                      |
+                  +-------------------+---------------------+
+                  v                                         v
+        [OpenCV video frames]                  [Overlay or embedded GPS]
+                  |                                         |
+                  v                                         v
+        [YOLOv8 asset boxes]                    [Time-stamped GPS fixes]
+                  |                                         |
+                  v                                         v
+        [BoT-SORT track IDs]                       [OSRM road geometry]
+                  |                                         |
+                  v                                         |
+        [Evidence and review]                               |
+                  |                                         |
+                  +-------------------+---------------------+
+                                      |
+                                      v
+                            [Join by video time]
+                                      |
+                                      v
+              [Annotated MP4, inventory and interactive route map]
+
+The arrows show how information is used. Both parts use the same source
+clip and its elapsed video clock.
+
 1. Upload the original dashcam video and choose Run survey. Streamlit stages
    the clip locally. OpenCV decodes the source frames and reads details such
    as frame size, frame rate and elapsed video time.
@@ -72,6 +112,17 @@ V6 MAP EXTENSIONS | Current application
    the route and assets in GeoJSON. Save the review exports before closing
    the session if the team needs them later.
 
+How to read the three outputs
+- Annotated MP4 shows the boxes and labels on the driving footage. It helps
+  spot misses, repeated detections and boxes assigned to the wrong class.
+- Candidate audit CSV records the model class, reviewed class, track ID,
+  review status and reason, first and last times, best evidence time, score
+  and evidence path. The confirmed inventory contains approved rows. The
+  evidence ZIP keeps its CSV and the referenced JPEGs together.
+- GeoJSON records geographic coordinates and map features. It includes raw
+  samples, matched route legs and estimated asset points. The source video
+  name and video-relative times let someone cross-check a selected marker.
+
 04  MODEL, TRACKING AND VIDEO PROCESSING
 --------------------------------------
 YOLOv8 is the object detection model. During training it learns from images
@@ -81,12 +132,42 @@ A higher cutoff filters weaker detections and can miss distant assets. The
 score is the model's confidence for a prediction. Field precision is measured
 by comparing predictions with labels on a test set.
 
+What the model learns and what it returns
+The backbone extracts visual features such as edges and shapes. The neck
+combines features at different image scales. The detection head predicts
+object classes and box coordinates from those features. A long vertical
+shaft with a fixture is an example of the visual evidence that training can
+teach the model to associate with a light pole. It learns those patterns
+from labeled examples, including examples at different distances and angles.
+
+Detection  = a box, class and score in one frame
+Tracking   = the sequence of detections associated with one temporary ID
+Inventory  = the survey record attached to a candidate, with review status
+
 The general and guardrail models have different roles. V5 handles the shared
 four-class task. V6 adds a specialist prediction pass for rails. The app
 checks overlap between rail boxes using IoU, or intersection over union.
 IoU divides the area shared by two boxes by their combined area. BoT-SORT
 then associates the boxes over time. A track can break during occlusion or
 reappear with a new ID, so review is needed for a physical asset count.
+
+The detector uses an IoU setting of 0.50 when suppressing competing boxes
+in a frame. In the separate guardrail fusion step, a V5 box is dropped if
+its IoU with a specialist box exceeds 0.35. Disjoint V5 rail boxes can still
+be passed to the guardrail tracker. During review, the candidate starts with
+the class reported most often on its track, with confidence used to break
+ties. The highest-scoring frame for that class becomes its evidence image.
+
+A confidence example for practice
+
+  Frame scores                   0.32       0.64       0.91
+  Cutoff 0.30                    keep       keep       keep
+  Cutoff 0.85                    drop       drop       keep
+  Cutoff 0.95                    drop       drop       drop
+
+These are example scores. If the 0.64 box is a real distant pole, raising the
+cutoff to 0.85 loses it. If it is a false positive, that same change helps.
+Evaluate precision and recall on labeled drives before choosing a cutoff.
 
 640 px and 960 px refer to the model's input size. The 960 px survey pass
 gives smaller objects more pixels at the cost of processing time. The source
@@ -143,6 +224,37 @@ Train images update weights, validation images support training decisions,
 and test images measure performance after those decisions. For a field test,
 hold out complete drives because consecutive dashcam frames are very similar.
 
+TRAINING FLOW
+
+  [Roboflow exports]   [Kaggle TFRecord data]   [Reviewed dashcam frames]
+           |                     |                        |
+           +---------------------+------------------------+
+                                 |
+                                 v
+                [Convert boxes and remap class IDs]
+                                 |
+                                 v
+              [Screen duplicate images and split overlap]
+                                 |
+            +--------------------+--------------------+
+            v                    v                    v
+      [Train weights]    [Check validation]    [Report test results]
+
+In YOLO's text format, an annotation row gives the class ID, horizontal and
+vertical box centre, width and height. Coordinates are normalized by the
+image dimensions. A box centered halfway across a frame has a horizontal
+centre of 0.5. When a source provides a polygon, we take its outermost x and
+y coordinates to produce an enclosing detection box. During label review,
+mark a consistent extent for each class. For a pole, that includes its
+visible shaft and light fixture. Label each crossing as a single road feature
+spanning its visible stripes, and draw a separate box for each speed breaker.
+
+Fine-tuning starts from a checkpoint that has already learned useful image
+features and updates its weights using the target data. A batch is the group
+of images used for one update. An epoch is a full pass through the training
+set. Keeping examples from older classes during a targeted fine-tune helps
+preserve the model's coverage while improving a weaker class.
+
 V4 used 108 converted speed-breaker images, 40 reviewed light-pole images and
 26 road-level crossing images, alongside older examples used during the
 fine-tune. The deployed V4 weights incorporated 45% of the weight change
@@ -177,6 +289,20 @@ results refer to the stated models and test sets. Counting accuracy on a new
 drive needs a manual list of actual assets, including any missed or repeated
 tracks. Location accuracy needs independent reference positions.
 
+Worked example for questions about precision and recall
+Suppose reviewers verify 12 real assets. The model predicts 10, and eight
+match the labels. The result is eight true positives, two false positives
+and four false negatives. At that cutoff we calculate these metrics.
+
+  Precision = 8 / (8 + 2) = 80.0%   How many of the predictions were correct?
+  Recall    = 8 / (8 + 4) = 66.7%   How many real assets were found?
+  F1        = 2 x P x R / (P + R) = 72.7%
+
+F1 gives a single score for the precision-recall balance at that cutoff.
+AP uses multiple cutoffs. An image benchmark checks detection boxes. A
+complete-drive test should also report duplicate track IDs, reviewed asset
+counts and map placement, because those errors can occur after detection.
+
 07  GPS EXTRACTION AND ASSET LOCATIONS
 --------------------------------------
 The app first checks for timed GPS embedded in the video if ExifTool is
@@ -201,6 +327,24 @@ whether it appeared to the left or right of travel. Ambiguous sides stay
 unknown. The plotted geotag is approximate. A reliable physical asset
 coordinate would also need the distance and direction from the camera.
 
+TIMESTAMP JOIN
+
+  10 s [Fix A] ---------------+---------- [Fix B] 15 s
+                              ^
+                              |
+                   [Pole observed at 13 s]
+                              |
+                              v
+               [Estimate camera position at 13 s]
+
+In this example, the camera estimate is 3/5 of the way between the fixes.
+This is why the system can plot a candidate whose video frame falls between
+GPS updates. A 12-second gap is beyond the app's 10-second interpolation
+limit. It then uses a reliable nearby sample within 1.5 seconds if one
+exists. Otherwise the candidate stays in the review without a plotted point.
+These checks avoid filling long gaps with guessed asset locations. By
+default the GPS route flags jumps over 250 m or implied speeds over 180 km/h.
+
 08  STREET MAP, PLAYBACK AND EXTERNAL MAP DATA
 ----------------------------------------------
 OpenStreetMap supplies road names, street geometry, buildings, parks, water
@@ -215,8 +359,27 @@ extract and uses the chronological GPS trace to find likely road segments.
 The app keeps the original fixes, their matched positions, timestamps and
 OSRM's confidence. The blue line uses the matched road geometry. The raw
 GPS layer is available for comparison. Suspect gaps can split the matched
-route, and the playback marker pauses where a continuous match is missing.
-The routing service runs on the same machine on loopback port 5005.
+route. The routing service runs on the same machine on loopback port 5005.
+
+ROAD MATCH AND PLAYBACK
+
+  [GPS fixes in time order] --------> [Raw GPS comparison layer]
+             |
+             v
+  [Local OSRM + OSM road network] --> [Road legs and match confidence]
+                                              |
+  [Video timestamps] ------------------------+
+                                              v
+                                  [Move marker along road legs]
+
+OSRM compares the time-ordered fixes with the surrounding road network.
+It can use curves and junctions on the actual mapped road between fixes.
+Playback uses the elapsed time within a matched leg and the distances along
+its geometry to choose the vehicle position. The map keeps matched parts
+separate and displays the vehicle marker during matched time intervals.
+The asset geotag still comes from the camera at the relevant time. The
+road match improves the vehicle route display. A pole's side cue appears
+separately as an approximate roadside marker.
 
 Leaflet draws the street map. Leaflet.markercluster groups nearby asset
 markers, and the map panel uses HTML, CSS and JavaScript for search, filters
@@ -294,7 +457,171 @@ local OSRM. The map shows estimated asset positions and lets us replay the
 journey alongside the video. We began with pedestrian surveillance and
 developed it into a four-class road asset survey for NHAI.
 
-11  TECHNICAL REFERENCES
+11  QUESTIONS YOUR GROUP SHOULD PRACTICE
+---------------------------------------
+Explain the project
+
+Q01  What problem are we solving for NHAI?
+A    A dashcam drive can contain many assets. Finding and recording each by
+     hand takes time. The app brings together candidate detections, evidence
+     and a route so a survey team can review and export an inventory.
+
+Q02  What changed from V1 to V6?
+A    V1 estimated pedestrian counts from road video and filtered likely
+     occupants. V2 changed the task to four roadside asset classes. V3 to
+     V5 improved training coverage. V6 added the guardrail specialist, and
+     the later V6 work joined the survey to GPS and road-matched playback.
+
+Q03  Why are the two deployed model files called V5 and V6?
+A    V6 names the application iteration. It uses the tested V5 checkpoint
+     for general four-class detection and a V6 specialist for guardrails.
+     Both are YOLOv8 checkpoints. The app combines their rail detections
+     before running guardrail tracking.
+
+Q04  What is the difference between a box, a track and a confirmed asset?
+A    A box is one detection in one frame. A track joins detections that
+     appear to be the same object across frames. A confirmed asset is a
+     reviewed inventory entry. A broken track can create two IDs for one
+     physical pole, so the reviewer can exclude a repeat.
+
+Q05  How do we choose an evidence frame?
+A    The candidate class is the class seen most often on that track. The
+     strongest scoring frame for that class gives the evidence image. The
+     camera position used for mapping can come from a different frame if
+     the view near the encounter is better for location estimation.
+
+Model choices and validation
+
+Q06  Why detect assets on every video frame and read GPS only about once a second?
+A    Asset visibility changes quickly as the car moves, and BoT-SORT benefits
+     from continuous frames. The screen can repeat one GPS fix across many
+     frames. Reading it every second captures the position updates with
+     less OCR work. Both processes still save elapsed video times.
+
+Q07  Why run the dashboard at 960 px when several models trained at 640 px?
+A    A larger inference input can retain more detail for a far-side pole.
+     YOLOv8 resizes the input at prediction time. Higher resolution takes
+     more compute, so compare speed and recall on the same set of drives
+     when testing whether a different inference resolution is worthwhile.
+
+Q08  Can we get better results by changing confidence from 0.30 to 0.85?
+A    The higher cutoff removes weak predictions and can also remove true
+     positives. We tune the cutoff using a labeled validation set and check
+     the trade-off for each class. Accuracy on fresh footage needs a test
+     drive with known objects and a consistent counting procedure.
+
+Q09  What is IoU and why do we use different IoU thresholds?
+A    IoU measures the overlap of two boxes. The detector uses overlap to
+     suppress competing predictions in a frame. Guardrail fusion uses 0.35
+     to prefer a specialist box over a nearby V5 box. AP50 uses 0.50 for
+     matching predicted and labeled boxes during evaluation.
+
+Q10  Why train a separate guardrail model?
+A    Rails have long shapes and different materials, and either road side
+     can be hard to see. The specialist saw focused bridge and metal rail
+     examples. The fusion step keeps disjoint V5 boxes if the specialist
+     misses them. The output still needs review for repeated rail segments.
+
+Q11  What exactly came from Roboflow and Kaggle?
+A    Roboflow provided image and annotation exports for the target classes.
+     Kaggle provided supplementary speed-breaker images with TensorFlow
+     annotations. We converted those records into YOLO-compatible boxes and
+     added reviewed dashcam frames for examples relevant to this project.
+
+Q12  How did we avoid data leakage across splits?
+A    We looked for repeated images, source-name variants and near-duplicates
+     across splits during preparation. Close frames from the same drive
+     can still make a test look easier. A complete drive held out from
+     training gives a better final check of field performance.
+
+Q13  Why do the training records show both 6,834 and 6,839 images?
+A    The preparation report shows 6,834 after assembling and screening the
+     combined sources. The repository's V5 run record reports 6,839 training
+     images, including reviewed dashcam additions. The numbers refer to
+     different stages of that version's data preparation and training.
+
+Q14  What are mAP50 and mAP50-95, and why are they different from precision?
+A    Precision is the fraction of predictions that are correct at an
+     operating point. AP summarizes precision and recall across confidence
+     cutoffs. mAP50 averages class AP with an IoU match threshold of 0.50.
+     mAP50-95 also averages across stricter IoU thresholds up to 0.95.
+
+Q15  What results can we quote for the current project?
+A    Quote V5's 59.14% mAP50 on its 1,383-image four-class test set and the
+     guardrail specialist's 77.70% AP50 on its separate 209-image rail test.
+     Both used 960 px evaluation. Report each with its scope. A field
+     inventory would also need accuracy checks on independent drives.
+
+GPS, mapping and the demo
+
+Q16  Where does the app get GPS, and why are there only 25 route points in the reference?
+A    It reads timed video metadata when supported or recognizes the printed
+     overlay. The reference was sampled 121 times, and many consecutive
+     samples repeated the same coordinates. After collapsing repeats, 25
+     fixes described the recorded journey.
+
+Q17  What if the video shows a speed and timestamp but no coordinates?
+A    Speed and elapsed time alone are insufficient to locate a vehicle on
+     the road network. The app can still detect, track and review assets.
+     Use a clip with supported embedded GPS or a readable coordinate
+     overlay to exercise the journey map.
+
+Q18  How can 25 GPS fixes support 96 asset tracks on the map?
+A    The fixes give time anchors for the camera. Each track has its own
+     observation time. If reliable fixes surround that time, the app
+     interpolates the camera position. Several tracks can use positions
+     estimated between the same two fixes.
+
+Q19  Are the pins exact coordinates of the pole or speed breaker?
+A    The coordinates are estimates of where the camera was at the relevant
+     encounter or evidence frame. A pole's visible side adds context. For
+     a precise physical location, measure the asset's offset from the
+     camera and validate against surveyed points.
+
+Q20  What do OpenStreetMap, Geofabrik and OSRM each do?
+A    OpenStreetMap supplies the geographic data. Geofabrik distributes
+     regional extracts of that data. Osmium crops the extract locally when
+     needed. OSRM builds a routing graph and matches the timed GPS fixes to
+     likely road geometry. Leaflet displays the results.
+
+Q21  What does 98% OSRM confidence mean on the reference drive?
+A    It is OSRM's reported confidence for the road match. It describes the
+     fit of the GPS trace to the road network. Model precision and recall
+     come from the detector's labeled image tests. Absolute location error
+     needs independent measurements on the road.
+
+Q22  Why is the raw GPS line slightly longer than the road-matched line?
+A    The raw estimate adds distances between the recorded GPS fixes. The
+     matched estimate sums road legs chosen after OSRM places the fixes on
+     the road network. Small GPS errors and different line geometry can
+     shift the distance either way. Here the figures are 1.997 and 1.992 km.
+
+Q23  What happens if OSRM is stopped or the route is outside the prepared area?
+A    The app can still show the annotated video, the inventory, and a raw
+     GPS trace when the clip has readable GPS. The matched route needs a
+     local graph covering the drive. Prepare the matching basemap from the
+     same regional OSM extract so the displayed streets cover that area.
+
+Q24  How does map playback stay aligned with the video?
+A    Match legs are associated with the times of the original video fixes.
+     At a given time, the player moves along the active leg by its elapsed
+     fraction. Sync video seeks the browser player to the same time when
+     supported. The annotated preview can differ in timing for clips with
+     a variable frame rate, so check an obvious landmark on those clips.
+
+Q25  Can we count working streetlights or measure guardrail length now?
+A    The current detection classes include poles and guardrail segments.
+     Checking lamp operation would need a night survey with evidence of
+     whether lamps are illuminated. Measuring rail length would need
+     verified segment endpoints and reliable field positioning.
+
+Q26  Why might a presenter's own laptop show a different map?
+A    The GitHub repo contains model weights and application code. Detailed
+     street geometry and road matching also need a local basemap and OSRM
+     graph. The uploaded clip must cover that region and include readable
+     GPS. Check those prerequisites before the presentation.
+
+12  TECHNICAL REFERENCES
 ------------------------
 Project README and run instructions
 https://github.com/pruthvimotade/CDAC_Project
