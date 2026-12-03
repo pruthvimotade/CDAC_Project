@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import csv
+import json
+import logging
+import os
 import shutil
 from base64 import b64encode
+from collections import Counter
 from dataclasses import dataclass, field
 from html import escape
 from io import BytesIO
@@ -10,6 +15,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 from zipfile import ZipFile
 
+import cv2
 import streamlit as st
 
 from config.config import (
@@ -17,8 +23,13 @@ from config.config import (
     DEFAULT_CONFIDENCE,
     PROJECT_DIR,
 )
+from src.asset_placement import MAP_ASSET_CLASSES
+from src.gps import GpsSample, RoutePoint, build_route, parse_sample
 from src.inventory import CandidateReview, inventory_csv, inventory_status_counts
-from src.video_processor import VideoResult, make_video_preview, process_video
+from src.observations import AssetObservation, map_observations, read_saved_candidates
+from src.route_map import read_route_csv, show_route_map
+from src.video_gps import read_video_gps
+from src.video_processor import VideoResult, process_video
 
 if TYPE_CHECKING:
     from streamlit.runtime.uploaded_file_manager import UploadedFile
@@ -28,10 +39,13 @@ if TYPE_CHECKING:
 class SurveyRun:
     source_id: str
     source_name: str
-    directory: TemporaryDirectory
+    directory: TemporaryDirectory | Path
     confidence: float
     result: VideoResult
     reviews: dict[str, CandidateReview] = field(default_factory=dict)
+    route: list[RoutePoint] = field(default_factory=list)
+    gps_samples: list[GpsSample] = field(default_factory=list)
+    gps_source: str = ""
 
 
 def show_dashboard() -> None:
@@ -48,7 +62,7 @@ def show_dashboard() -> None:
         f"""
         <header class="survey-hero"{photo_style}>
             <h1>Dashcam Object Detection</h1>
-            <p>Detect and track road assets in dashcam video.</p>
+            <p>Review road assets and follow the GPS journey from one dashcam video.</p>
             <ul aria-label="Supported asset classes">{classes}</ul>
         </header>
         """
@@ -91,6 +105,13 @@ def run_survey(uploaded: UploadedFile, confidence: float) -> SurveyRun:
             image_size=960,
             progress=update_progress,
         )
+        status.write("Reading GPS from the video…")
+        try:
+            samples, gps_source = read_video_gps(input_path, interval_s=1.0)
+            route = build_route(samples)
+        except (OSError, RuntimeError, ValueError, cv2.error):
+            logging.getLogger(__name__).exception("GPS extraction did not complete for this survey.")
+            samples, route, gps_source = [], [], ""
         input_path.unlink(missing_ok=True)
     except Exception:
         directory.cleanup()
@@ -99,25 +120,26 @@ def run_survey(uploaded: UploadedFile, confidence: float) -> SurveyRun:
         progress.empty()
         status.empty()
 
-    return SurveyRun(uploaded.file_id, uploaded.name, directory, confidence, result)
+    return SurveyRun(uploaded.file_id, uploaded.name, directory, confidence, result,
+                     route=route, gps_samples=samples, gps_source=gps_source)
 
 
-def show_source_preview(uploaded: UploadedFile, requested: bool) -> None:
-    if requested:
-        st.session_state.pop("source_preview", None)
-        try:
-            with st.spinner("Making a browser-compatible preview…"):
-                with TemporaryDirectory(prefix="roadside-preview-") as directory:
-                    source = stage_video(uploaded, Path(directory))
-                    preview_path = Path(directory) / "preview.mp4"
-                    make_video_preview(source, preview_path)
-                    st.session_state.source_preview = (uploaded.file_id, preview_path.read_bytes())
-        except (OSError, RuntimeError, ValueError) as error:
-            st.error(f"Could not preview this video. {error}")
-
-    preview = st.session_state.get("source_preview")
-    if preview is not None and preview[0] == uploaded.file_id:
-        st.video(preview[1], format="video/mp4")
+def load_saved_survey(directory: Path) -> SurveyRun:
+    metadata = json.loads((directory / "survey.json").read_text(encoding="utf-8"))
+    route = read_route_csv((directory / "gps" / "gps_route.csv").read_text(encoding="utf-8"))
+    with (directory / "gps" / "gps_samples.csv").open(encoding="utf-8", newline="") as source:
+        samples = [
+            parse_sample(row["source_video"], int(row["frame_number"]), float(row["elapsed_seconds"]),
+                         row["raw_text"])
+            for row in csv.DictReader(source)
+        ]
+    annotated = directory / "roadside_annotated.mp4"
+    if not annotated.is_file():
+        raise FileNotFoundError("The saved annotated video is missing.")
+    candidates = read_saved_candidates(directory / "asset_candidates.csv")
+    result = VideoResult(annotated, candidates, {}, metadata["frames"], metadata["fps"], metadata["image_size"])
+    return SurveyRun("saved-reference", metadata["source_video"], directory, metadata["confidence"], result,
+                     route=route, gps_samples=samples, gps_source=metadata.get("gps_source", "Dashcam overlay"))
 
 
 def inventory_bundle(run: SurveyRun, contents: str, confirmed_ids: set[str]) -> bytes:
@@ -143,11 +165,9 @@ def show_video_preview(run: SurveyRun) -> None:
     )
 
 
-@st.fragment
 def show_review(run: SurveyRun) -> None:
-    st.subheader("Review asset candidates")
     candidates = {candidate.candidate_id: candidate for candidate in run.result.candidates}
-    run_id = Path(run.directory.name).name
+    run_id = run.result.annotated_path.parent.name
 
     if candidates:
         candidate_id = st.selectbox(
@@ -188,12 +208,14 @@ def show_review(run: SurveyRun) -> None:
                 "Infrastructure",
                 class_names,
                 index=class_names.index(saved.class_name or candidate.class_name),
+                key=f"survey-class-{run_id}-{candidate_id}",
             )
             decision = st.selectbox(
                 "Review decision",
                 options=list(decisions),
                 index=list(decisions).index(saved_decision),
                 format_func=decisions.__getitem__,
+                key=f"survey-decision-{run_id}-{candidate_id}",
             )
             if st.form_submit_button("Save review", type="primary"):
                 is_exclusion = decision in {"duplicate", "false positive", "excluded"}
@@ -231,7 +253,10 @@ def show_review(run: SurveyRun) -> None:
         disabled=not confirmed_ids,
     )
 
+
+def show_counts(run: SurveyRun, observations: list[AssetObservation]) -> None:
     counts = inventory_status_counts(run.result.candidates, run.reviews)
+    plotted = Counter(item.class_name for item in observations if item.route_coordinates is not None)
     st.subheader("Object counts")
     st.dataframe(
         [
@@ -241,6 +266,7 @@ def show_review(run: SurveyRun) -> None:
                 "Confirmed": counts[name]["confirmed"],
                 "Needs review": counts[name]["pending"],
                 "Excluded": counts[name]["excluded"],
+                "On map": plotted[name] if name in MAP_ASSET_CLASSES else None,
             }
             for name in CLASS_NAMES.values()
         ],
@@ -268,16 +294,19 @@ def show_video_detection() -> None:
                 st.session_state.pop("survey_run", None)
                 run = None
 
-            detect, preview = st.columns(2)
-            run_requested = detect.button("Run detection and tracking", type="primary", width="stretch")
-            preview_requested = preview.button("Preview first 8 seconds", width="stretch")
-            show_source_preview(uploaded, preview_requested)
-            if run_requested:
+            if st.button("Run survey", type="primary", width="stretch"):
                 try:
                     run = run_survey(uploaded, confidence)
                     st.session_state.survey_run = run
                 except Exception as error:
                     st.error(f"Video processing failed. {error}")
+
+        elif run is None and (demo_dir := os.environ.get("DASHCAM_DEMO_DIR")):
+            try:
+                run = load_saved_survey(Path(demo_dir))
+                st.session_state.survey_run = run
+            except (OSError, ValueError, KeyError) as error:
+                st.warning(f"Could not load the saved survey. {error}")
 
     if run is not None:
         st.subheader("Survey results")
@@ -287,7 +316,13 @@ def show_video_detection() -> None:
             f"· threshold {run.confidence:.2f}"
         )
         show_video_preview(run)
-        show_review(run)
+        with st.expander("Review asset candidates"):
+            show_review(run)
+        route = getattr(run, "route", [])
+        samples = getattr(run, "gps_samples", [])
+        observations = map_observations(run.result.candidates, run.reviews, route, samples)
+        show_counts(run, observations)
+        show_route_map(route, observations, getattr(run, "gps_source", ""))
 
 
 def main() -> None:

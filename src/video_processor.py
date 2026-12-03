@@ -19,6 +19,7 @@ from config.config import (
     GUARDRAIL_CLASS_ID,
     INFERENCE_SIZES,
 )
+from src.asset_placement import MAP_ASSET_CLASSES, PlacementEvidence
 from src.detector import GuardrailVideoTracker, load_guardrail_model, load_model, validate_confidence
 from src.inventory import AssetCandidate
 
@@ -46,6 +47,7 @@ class _Track:
     first_seen_s: float
     last_seen_s: float
     classes: dict[int, _Evidence] = field(default_factory=dict)
+    placements: dict[int, PlacementEvidence] = field(default_factory=dict)
 
 
 def _write_evidence(
@@ -88,19 +90,25 @@ def _record_frame(result, frame, time_s, tracks, frame_counts, scratch_dir, trac
     if boxes.id is None:
         return
 
+    height, width = frame.shape[:2]
     for track_id, class_id, score, xyxy in zip(
         boxes.id.int().tolist(), class_ids, boxes.conf.tolist(), boxes.xyxy.tolist()
     ):
         track_id += track_id_offset
         track = tracks.setdefault(track_id, _Track(time_s, time_s))
         track.last_seen_s = time_s
+        class_name = CLASS_NAMES[class_id]
+        if class_name in MAP_ASSET_CLASSES:
+            if class_id not in track.placements:
+                track.placements[class_id] = PlacementEvidence()
+            track.placements[class_id].observe(class_name, xyxy, time_s, width, height)
         previous = track.classes.get(class_id)
         if previous is not None and previous.confidence >= score:
             previous.observations += 1
             continue
 
         evidence = scratch_dir / f"{track_id}-{class_id}.jpg"
-        _write_evidence(frame, xyxy, CLASS_NAMES[class_id], score, evidence)
+        _write_evidence(frame, xyxy, class_name, score, evidence)
         hits = 1 if previous is None else previous.observations + 1
         track.classes[class_id] = _Evidence(time_s, score, evidence, hits)
 
@@ -115,6 +123,7 @@ def _finalize_candidates(tracks: dict[int, _Track], evidence_dir: Path) -> list[
         candidate_id = f"T{track_id:05d}"
         evidence_path = evidence_dir / f"{candidate_id}.jpg"
         evidence.path.rename(evidence_path)
+        placement = track.placements.get(class_id)
         candidates.append(
             AssetCandidate(
                 candidate_id=candidate_id,
@@ -126,6 +135,7 @@ def _finalize_candidates(tracks: dict[int, _Track], evidence_dir: Path) -> list[
                 confidence=evidence.confidence,
                 hits=evidence.observations,
                 evidence_path=evidence_path,
+                placement=placement.estimate() if placement is not None else None,
             )
         )
     return candidates

@@ -7,6 +7,7 @@ from io import StringIO
 from pathlib import Path, PurePosixPath
 
 from config.config import CLASS_NAMES
+from src.asset_placement import AssetPlacement
 
 
 REVIEW_STATUSES = ("pending", "confirmed", "excluded")
@@ -24,6 +25,7 @@ INVENTORY_COLUMNS = (
     "tracked_frames",
     "evidence_path",
 )
+PLACEMENT_COLUMNS = ("encounter_time_s", "estimated_road_side")
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,7 @@ class AssetCandidate:
     confidence: float
     hits: int
     evidence_path: Path
+    placement: AssetPlacement | None = None
 
 
 @dataclass(frozen=True)
@@ -99,7 +102,7 @@ def inventory_csv(
     """Write candidate rows or confirmed assets, using paths relative to the survey."""
     buffer = StringIO(newline="")
     writer = csv.writer(buffer, lineterminator="\n")
-    writer.writerow(INVENTORY_COLUMNS)
+    writer.writerow(INVENTORY_COLUMNS + PLACEMENT_COLUMNS)
     for candidate, review, class_name in _reviewed_candidates(candidates, reviews):
         if confirmed_only and review.status != "confirmed":
             continue
@@ -116,5 +119,8 @@ def inventory_csv(
             f"{candidate.confidence:.4f}",
             candidate.hits,
             PurePosixPath("evidence") / candidate.evidence_path.name,
+            f"{candidate.placement.time_s:.3f}"
+            if candidate.placement is not None and candidate.placement.time_s is not None else "",
+            candidate.placement.road_side if candidate.placement is not None else "",
         ))
     return buffer.getvalue()

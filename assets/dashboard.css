@@ -20,6 +20,33 @@ video {
     background: #080f14;
 }
 
+[data-testid="stDeckGlJsonChart"] {
+    background: #101e29;
+    border-radius: 0.85rem;
+    overflow: hidden;
+}
+
+.map-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.2rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.map-legend li {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.875rem;
+}
+
+.map-legend img {
+    width: 1.5rem;
+    height: 1.5rem;
+}
+
 [data-testid="stMainBlockContainer"] {
     max-width: 76rem;
     padding-top: 4.25rem;

@@ -18,12 +18,12 @@ On Windows, use `py -3.12 -m venv .venv` and use `.venv\Scripts\python.exe` for 
 
 ## Process a video
 
-1. Upload a short original dashcam clip on the dashboard and run detection. Start with the default threshold to establish a baseline. **Preview first 8 seconds** makes an H.264 preview of common dashcam formats, including HEVC MP4. Detection uses the original uploaded recording.
+1. Upload an original dashcam clip and choose **Run survey**. The dashboard extracts camera GPS from the video and runs the V6 detector using its default threshold.
 2. Open a candidate, inspect its evidence frame, and confirm it, correct its class, or exclude it. Confirm a physical object once per clip. For guardrails, use one record per visibly continuous segment. Review short tracks and interrupted tracks carefully.
 3. Download the annotated MP4 and the confirmed inventory with evidence. The evidence ZIP holds the CSV and JPEGs together. Download the candidate audit CSV to retain pending and excluded rows. Streamlit keeps reviews for the current session, so save the exports before closing it.
-4. The **Object counts** table at the bottom shows tracked candidates, confirmed assets, pending reviews, and exclusions for all four classes. Repeated sightings can create multiple candidates.
+4. **Object counts** shows tracked candidates, confirmed tracks, pending reviews, exclusions and mapped tracks for each class. The journey map updates when you save a review.
 
-The detector analyses every decoded source frame in order. The dashboard reports analysed frames and source FPS. More detail for distant assets comes from the input-size setting or from clearer source footage.
+The detector analyses every decoded source frame in order. The dashboard reports analysed frames and source FPS. Clearer original footage retains more detail on distant assets.
 
 The dashboard processes video at a fixed 960 px input size and shows the annotated video automatically after processing. Guardrail detections from the specialist and V5 are merged before guardrail tracking. V5 supplies zebra crossings, light poles, and speed breakers.
 
@@ -45,6 +45,38 @@ Pass a folder to process a collection sequentially:
 ```
 
 The folder mode makes separate results for each clip and writes `batch_summary.csv` with candidate totals by class. Review each clip before treating those totals as counts of physical assets. A failed clip is listed in the summary and the runner continues with the next video.
+
+## Extract GPS from a dashcam overlay
+
+Run the GPS extractor from the project folder. It uses OpenCV and local OCR, independently of YOLO, model weights and Streamlit. It reads the on-screen F7N Elite speed and coordinate line. The default lower-left crop is calibrated for that layout and scales with the image resolution. GPS-only use requires OpenCV and NumPy, which are already in the project requirements.
+
+```bash
+.venv/bin/python extract_gps.py /path/to/CDAC_1.mp4 --output-dir output_videos/gps-CDAC_1
+```
+
+By default, the extractor reads the first source frame at or after 0 s, 1 s, 2 s and so on, with at most one reading per frame. Use `--interval-s` to change the spacing. For an equivalent overlay in a different rectangle, set `--crop LEFT TOP RIGHT BOTTOM` in normalized frame coordinates from 0 to 1, measured from the top left. The reference crop at 2560 × 1440 covers pixel columns 42–1019 and rows 1338–1387. The local glyph OCR profile expects the same font and field spacing, including two-digit degrees, four decimal places and the N/E markers used on this clip.
+
+- `gps_samples.csv` keeps every attempted sample, zero-based source frame index, elapsed video seconds, both coordinates, displayed speed, raw OCR text, status and diagnostics. A missing speed leaves the speed cell empty and preserves any valid coordinates. Unreadable samples are kept for review.
+- `gps_route.csv` keeps the first sampled timestamp in each consecutive run of the same coordinate pair. A gap in readable samples does not create a second copy of the preceding position. Each route point after the first includes distance, elapsed interval and implied travel speed from the previous point. `--max-jump-m` and `--max-travel-speed-kmh` control the jump flags (defaults 250 m and 180 km/h). Flagged points remain in the CSV and contribute to the reported route length so they can be checked.
+- `gps_summary.json` records attempted, parsed and rejected counts, route endpoints, update intervals, maximum segment length and total length. The total is the sum of great-circle segments between the retained coordinates.
+
+On the reference `CDAC_1.mp4` clip, 121 one-second samples all parsed, including all displayed speeds. The retained route has 25 positions, spans 1.997 km, and has no flagged jumps. The observed median gap is 5.0 s at the one-second sampling resolution. The frame-by-frame reference is 5.1 s.
+
+These are **camera positions at observation time**. The overlay publishes coordinates intermittently and rounds to four decimal places. Use the source video and elapsed timestamp to join observations in later phases.
+
+## Journey map
+
+Upload the original dashcam video and choose **Run survey**. The dashboard processes all four V6 asset classes and automatically reads the F7N Elite GPS overlay from the same video. The results show annotated playback, the original candidate review, class counts, and a street map of the travelled route with start and finish markers.
+
+The map shows the drive's start, finish and direction of travel. Light poles, speed breakers and zebra crossings have separate symbols. Use **Review asset candidates** to confirm, correct or exclude entries. The map and **On map** counts update after each review. Guardrail tracks remain available in the annotated video, counts and review.
+
+The app uses the closest suitable tracked frame and interpolates between nearby GPS fixes. It estimates pole side from track boxes over several frames in a forward-facing video. With insufficient evidence it uses the observation time or leaves the side unknown. Roadside icon offsets depict side and have no measured lateral distance. Nearby tracks of the same type and side can share a numbered symbol.
+
+The dashboard checks timed embedded GPS if ExifTool is available, then tries the F7N overlay and decimal coordinates in the top or bottom of the frame. The alternate-layout reader uses Apple Vision through the macOS Command Line Tools, or Tesseract if available. Coordinates require hemisphere or latitude/longitude labels, or an explicit `GPS:` pair. Metadata support depends on the camera's recording format. The annotated video and review are available even when a clip has no usable GPS.
+
+The journey map uses an interactive local coordinate grid. It shows the recorded route, travel direction, and start and finish points without requesting street-map tiles from a third-party service.
+
+Set `DASHCAM_DEMO_DIR` to a saved local survey directory to preload a demonstration. It contains `survey.json`, `roadside_annotated.mp4`, `asset_candidates.csv`, `evidence/` and the standalone extractor's `gps/` outputs. Regular uploads need only the video.
 
 ## Prepare one training dataset
 

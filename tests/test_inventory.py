@@ -6,6 +6,7 @@ from pathlib import Path
 from config.config import CLASS_NAMES
 from src.inventory import (
     INVENTORY_COLUMNS,
+    PLACEMENT_COLUMNS,
     AssetCandidate,
     CandidateReview,
     inventory_counts,
@@ -65,7 +66,7 @@ class InventoryTest(unittest.TestCase):
 
     def test_empty_export_has_the_inventory_header(self) -> None:
         rows = list(csv.reader(StringIO(inventory_csv([], confirmed_only=True))))
-        self.assertEqual(rows, [list(INVENTORY_COLUMNS)])
+        self.assertEqual(rows, [list(INVENTORY_COLUMNS + PLACEMENT_COLUMNS)])
 
     def test_invalid_review_is_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "Unknown review status"):
