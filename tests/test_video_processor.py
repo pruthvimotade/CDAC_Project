@@ -129,8 +129,8 @@ class VideoProcessorTest(unittest.TestCase):
             second = process_video(self.input_path, self.directory / "second", image_size=960)
 
         self.assertEqual(factory.call_count, 2)
-        self.assertEqual((first.image_size, second.image_size), (512, 960))
-        self.assertEqual(detectors[0].image_sizes, [512] * 4)
+        self.assertEqual((first.image_size, second.image_size), (640, 960))
+        self.assertEqual(detectors[0].image_sizes, [640] * 4)
         self.assertEqual(detectors[1].image_sizes, [960] * 4)
         self.assertEqual(progress[-1], (4, 4))
         for result in (first, second):

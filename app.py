@@ -21,7 +21,6 @@ import streamlit as st
 from config.config import (
     CLASS_NAMES,
     DEFAULT_CONFIDENCE,
-    DEFAULT_INFERENCE_SIZE,
     PROJECT_DIR,
 )
 from src.asset_placement import MAP_ASSET_CLASSES
@@ -104,7 +103,7 @@ def run_survey(uploaded: UploadedFile, confidence: float) -> SurveyRun:
             input_path,
             run_path,
             confidence=confidence,
-            image_size=DEFAULT_INFERENCE_SIZE,
+            image_size=960,
             progress=update_progress,
         )
         status.write("Reading GPS from the video…")

@@ -1,6 +1,6 @@
 # Dashcam Object Detection
 
-The CDAC pilot finds four roadside assets in car-mounted dashcam footage: **light poles, zebra crossings, guardrails, and speed breakers**. It uses a four-class detector and a guardrail specialist, BoT-SORT for tracking, OpenCV for video processing, and Streamlit for review.
+The CDAC pilot finds four roadside assets in car-mounted dashcam footage: **light poles, zebra crossings, guardrails, and speed breakers**. It uses the supplied YOLOv8 checkpoint, BoT-SORT for tracking, OpenCV for video processing, and Streamlit for review.
 
 The video workflow makes clip-level asset candidates. Reviewers verify each candidate against a timestamped evidence image. A candidate may be confirmed, corrected to another class, or excluded as a duplicate or false positive.
 
@@ -14,28 +14,18 @@ python3.12 -m venv .venv
 .venv/bin/python -m streamlit run app.py
 ```
 
-On Windows, use `py -3.12 -m venv .venv` and use `.venv\Scripts\python.exe` for the last two commands. The app installs its FFmpeg runtime with the Python dependencies.
-
-## Which weights are active?
-
-The dashboard and command-line runner load `models/yolo11n-combined.pt` and
-`models/yolo11n-guardrails.pt` from Git. The older YOLOv8 checkpoints remain
-available for reproducibility. Check the configured paths from the project root.
-
-```sh
-.venv/bin/python -c "from config.config import MODEL_PATH, GUARDRAIL_MODEL_PATH; print(MODEL_PATH, GUARDRAIL_MODEL_PATH)"
-```
+On Windows, use `py -3.12 -m venv .venv` and use `.venv\Scripts\python.exe` for the last two commands. The app uses `models/roadside-combined-v5.pt` and installs its FFmpeg runtime with the Python dependencies.
 
 ## Process a video
 
-1. Upload an original dashcam clip and choose **Run survey**. The dashboard extracts camera GPS from the video and runs the configured detector pair using its default threshold.
+1. Upload an original dashcam clip and choose **Run survey**. The dashboard extracts camera GPS from the video and runs the V6 detector using its default threshold.
 2. Open a candidate, inspect its evidence frame, and confirm it, correct its class, or exclude it. Confirm a physical object once per clip. For guardrails, use one record per visibly continuous segment. Review short tracks and interrupted tracks carefully.
 3. Download the annotated MP4 and the confirmed inventory with evidence. The evidence ZIP holds the CSV and JPEGs together. Download the candidate audit CSV to retain pending and excluded rows. Streamlit keeps reviews for the current session, so save the exports before closing it.
 4. **Object counts** shows tracked candidates, confirmed tracks, pending reviews, exclusions and mapped tracks for each class. The journey map updates when you save a review.
 
 The detector analyses every decoded source frame in order. The dashboard reports analysed frames and source FPS. Clearer original footage retains more detail on distant assets.
 
-The dashboard processes video at a fixed 512 px input size and shows the annotated video automatically after processing. Guardrail detections from the specialist and general model are merged before guardrail tracking. The general model supplies zebra crossings, light poles, and speed breakers.
+The dashboard processes video at a fixed 960 px input size and shows the annotated video automatically after processing. Guardrail detections from the specialist and V5 are merged before guardrail tracking. V5 supplies zebra crossings, light poles, and speed breakers.
 
 The CSV includes first, last, and best observations in seconds relative to the start of the uploaded clip. Its confidence field is the detector score for the best observation. Frame counts describe detections in the tracking output. Physical asset counts come from the review. The annotated preview uses a fixed output frame rate, so its playback times may differ from source timestamps on variable-frame-rate footage.
 
@@ -46,7 +36,7 @@ You can also run the same video pipeline without Streamlit:
 ```
 
 The output folder holds the annotated video, evidence JPEGs, and a baseline candidate CSV. Use a new or empty folder for each run.
-Use `--imgsz 960` for an explicit 960 px CLI experiment. The video output retains source dimensions apart from encoder padding.
+Add `--imgsz 960` to run the far-side pole mode.
 
 Pass a folder to process a collection sequentially:
 
@@ -76,7 +66,7 @@ These are **camera positions at observation time**. The overlay publishes coordi
 
 ## Journey map
 
-Upload the original dashcam video and choose **Run survey**. The dashboard processes all four asset classes and automatically reads GPS from the same video. The results show annotated playback, the original candidate review, class counts, and a map of the travelled route with start and finish markers.
+Upload the original dashcam video and choose **Run survey**. The dashboard processes all four V6 asset classes and automatically reads GPS from the same video. The results show annotated playback, the original candidate review, class counts, and a map of the travelled route with start and finish markers.
 
 The street map shows actual road, building, water and locality geometry from a local OpenStreetMap extract. **Matched road** shows the route returned by local OSRM. **Raw GPS** shows the original trace for comparison. The player moves along matched road segments using the dashcam timestamps and pauses the map indicator between unmatched segments. **Sync video** appears when the browser lets the map connect to the annotated video player.
 
@@ -109,77 +99,7 @@ Keep OSRM running while using Streamlit. The app checks `output_videos/map-data/
 
 Street geometry is © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). The generated basemap retains selected road, building, water, park, and landmark geometries from the supplied extract. The map renders those public vectors locally with Leaflet.
 
-### GPS and map troubleshooting on a teammate’s laptop
-
-Start in the cloned folder containing app.py. On Windows use PowerShell:
-
-```powershell
-py -3.12 -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe -m streamlit run app.py
-```
-
-1. **No GPS route** — Upload the original recording. A messenger export can strip metadata or crop the overlay. The F7N reader is bundled. For timed metadata install ExifTool. For other printed layouts install Tesseract with English data or use Apple Vision on macOS. On Mac run `brew install exiftool tesseract`. On Windows put exiftool.exe and tesseract.exe on PATH and restart VS Code. Verify with `exiftool -ver` and `tesseract --version` in the same terminal used for Streamlit.
-2. **Check extraction independently** — Run the following in the project folder using the original video. Replace the example path. This uses the dashboard’s automatic reader, including its fallback paths. Two or more distinct reliable positions are needed to draw a journey. A count of zero means the app could not recover a usable trace.
-
-```sh
-python -c "from pathlib import Path; from src.video_gps import read_video_gps; from src.gps import build_route; samples,source=read_video_gps(Path('clip.mp4')); print(source,len(samples),len(build_route(samples)))"
-```
-
-Use the activated project environment for this command. For an F7N overlay inspect gps_samples.csv from the standalone extractor above to see unreadable samples. No CSV upload is required.
-3. **Trace appears but streets are missing** — The generated basemap, routing graph and original videos live outside Git. Download a road extract covering the drive. Put it at `output_videos/map-data/region.osm.pbf` before running the preparation commands above. A Pune extract covers only its region. A teammate with the same coverage can also provide a copy of basemap.sqlite3 and the complete matching region.osrm.* set built with a compatible OSRM version. Keep their common prefix, e.g. use pune.osrm in the server command for pune.osrm.* files.
-4. **Windows street map** — Run the full stack inside Ubuntu on WSL2 to keep OSRM and Streamlit on the same localhost. Install Python 3.12 with venv, Osmium, ExifTool, Tesseract and OSRM backend tools inside Ubuntu. Use the Mac-style Python commands there. Replace the Homebrew profile expression in osrm-extract with the actual path to the OSRM car.lua profile. Keep the profiles/lib directory with it.
-5. **Streets appear but matching fails** — Keep osrm-routed running in a second terminal on port 5005. For the Pune example open http://127.0.0.1:5005/nearest/v1/driving/73.7694,18.5213?number=1 locally. A successful response contains code Ok. Check that the returned street is nearby. Restart Streamlit after changing the map data or service. The map reports approximate camera observations. Pole marker offsets only visualize estimated side.
-
-## Train both YOLO11 Nano models
-
-Use Python 3.12 with the dependencies above. Supply a prepared parent directory containing
-combined/ and guardrails/. Each needs data.yaml and train, val and test folders
-with images/ and labels/ inside. The combined names list must be Zebra Crossing,
-Guardrail, Light Pole, Speed Breaker in that order. The specialist has only
-Guardrail (class 0). The script rewrites dataset roots in run-local YAML copies.
-The general preparation script below covers the original four exports only.
-
-```sh
-.venv/bin/python -m training.train_pair /path/to/prepared-parent --device mps --epochs 10
-```
-
-Use --device cpu on CPU systems or --device 0 for a configured CUDA GPU.
-The first run needs the official yolo11n.pt weights (automatic download or place
-in runs/yolo11/). The general detector starts from those weights. The specialist
-transfers from the best general checkpoint. Defaults use AdamW, 512 px training,
-batch 4, ten frozen layers, zero workers and ten epochs per model. Inspect each
-run’s results.csv and weights/ under runs/yolo11. After interruption repeat
-the same command with the same data to resume from a saved last.pt.
-Use a new --output directory for another experiment. Review both metrics JSON files and the video results
-before deploying a new run. The script tests at the training resolution with
-NMS IoU 0.50. It writes combined.pt, guardrails.pt and a ready marker in the
-output folder. The marker means both evaluations completed with positive AP50.
-Deployment is manual. Replace both corresponding yolo11n-*.pt files under
-models/ together and restart Streamlit. Keep a backup for rollback.
-
-### YOLO11 evaluation
-
-Each model ran 10 epochs using the settings above on an 8 GB M2. The
-general split contained 6,834 training images and 1,535 validation images.
-The specialist split contained 1,347 training images and 396 validation images.
-
-| Model | Test images | Precision | Recall | AP50 | AP50–95 |
-|---|---:|---:|---:|---:|---:|
-| Four-class mean | 1,383 | 80.09% | 67.29% | 73.46% | 47.43% |
-| Guardrail specialist | 209 | 80.24% | 79.38% | 83.27% | 55.39% |
-
-Ultralytics validation at 512 px, batch 4, MPS. Precision and recall come from
-the validator's operating point. The dashboard applies 0.30 confidence.
-An earlier 960 px test with batch 1 and default validation NMS returned
-26.50% and 21.92% AP50 respectively. The lower 960 px results prompted a
-resolution check. Test data informed the deployment setting, so verify on
-independent drives before making field accuracy claims. Track counting and
-GPS accuracy need separate ground truth.
-
-## Historical YOLOv8 training
-
-### Prepare one training dataset
+## Prepare one training dataset
 
 From the project root, merge the four supplied Roboflow exports into one YOLO detection dataset. Choose a new destination for the merge.
 
@@ -246,7 +166,7 @@ Chainage and guardrail length require a synchronized position log and verified p
 | `config/` | Model path, display class names, and default confidence |
 | `src/` | Detection, video processing, inventory, and count comparison |
 | `assets/` | Dashboard styling and highway photograph |
-| `training/` | Combined dataset preparation and YOLO11 fine-tuning |
+| `training/` | Combined dataset preparation and YOLOv8 fine-tuning |
 | `models/guardrail-specialist.pt` | Supplemental detector for guardrails in the video workflow |
 | `models/roadside-combined-v5.pt` | Active checkpoint fine-tuned on the combined seven exports and reviewed dashcam frames |
 | `models/roadside-balanced-v4.pt` | Previous checkpoint used to initialize the combined training run |
