@@ -1,4 +1,4 @@
-"""Fine-tune a separate four-class YOLOv8 checkpoint."""
+"""Fine-tune a separate four-class YOLO checkpoint."""
 
 import argparse
 from pathlib import Path

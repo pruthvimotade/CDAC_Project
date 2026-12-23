@@ -62,7 +62,7 @@ def main():
         if list(model.names.values()) != labels:
             raise ValueError(f"Unexpected classes in {best}")
         metrics = model.val(data=str(output / f"{name}.yaml"), split="test",
-                            device=args.device, imgsz=960, batch=1, workers=0,
+                            device=args.device, imgsz=args.imgsz, batch=args.batch, iou=0.50, workers=0,
                             plots=False, project=str(output), name=f"{name}-test")
         report = {key: float(value) for key, value in metrics.results_dict.items()}
         (output / f"{name}-metrics.json").write_text(json.dumps(report, indent=2))

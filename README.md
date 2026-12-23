@@ -14,13 +14,13 @@ python3.12 -m venv .venv
 .venv/bin/python -m streamlit run app.py
 ```
 
-On Windows, use `py -3.12 -m venv .venv` and use `.venv\Scripts\python.exe` for the last two commands. The app uses `models/roadside-combined-v5.pt` and installs its FFmpeg runtime with the Python dependencies.
+On Windows, use `py -3.12 -m venv .venv` and use `.venv\Scripts\python.exe` for the last two commands. The app installs its FFmpeg runtime with the Python dependencies.
 
 ## Which weights are active?
 
-A fresh clone uses the bundled YOLOv8 general and guardrail weights. A locally
-completed YOLO11 run takes priority on the next app start. Check both paths
-from the project root (use your environment's Python on Windows).
+The dashboard and command-line runner load `models/yolo11n-combined.pt` and
+`models/yolo11n-guardrails.pt` from Git. The older YOLOv8 checkpoints remain
+available for reproducibility. Check the configured paths from the project root.
 
 ```sh
 .venv/bin/python -c "from config.config import MODEL_PATH, GUARDRAIL_MODEL_PATH; print(MODEL_PATH, GUARDRAIL_MODEL_PATH)"
@@ -35,7 +35,7 @@ from the project root (use your environment's Python on Windows).
 
 The detector analyses every decoded source frame in order. The dashboard reports analysed frames and source FPS. Clearer original footage retains more detail on distant assets.
 
-The dashboard processes video at a fixed 960 px input size and shows the annotated video automatically after processing. Guardrail detections from the specialist and V5 are merged before guardrail tracking. V5 supplies zebra crossings, light poles, and speed breakers.
+The dashboard processes video at a fixed 512 px input size and shows the annotated video automatically after processing. Guardrail detections from the specialist and general model are merged before guardrail tracking. The general model supplies zebra crossings, light poles, and speed breakers.
 
 The CSV includes first, last, and best observations in seconds relative to the start of the uploaded clip. Its confidence field is the detector score for the best observation. Frame counts describe detections in the tracking output. Physical asset counts come from the review. The annotated preview uses a fixed output frame rate, so its playback times may differ from source timestamps on variable-frame-rate footage.
 
@@ -46,7 +46,7 @@ You can also run the same video pipeline without Streamlit:
 ```
 
 The output folder holds the annotated video, evidence JPEGs, and a baseline candidate CSV. Use a new or empty folder for each run.
-Add `--imgsz 960` to run the far-side pole mode.
+Use `--imgsz 960` for an explicit 960 px CLI experiment. The video output retains source dimensions apart from encoder padding.
 
 Pass a folder to process a collection sequentially:
 
@@ -76,7 +76,7 @@ These are **camera positions at observation time**. The overlay publishes coordi
 
 ## Journey map
 
-Upload the original dashcam video and choose **Run survey**. The dashboard processes all four V6 asset classes and automatically reads GPS from the same video. The results show annotated playback, the original candidate review, class counts, and a map of the travelled route with start and finish markers.
+Upload the original dashcam video and choose **Run survey**. The dashboard processes all four asset classes and automatically reads GPS from the same video. The results show annotated playback, the original candidate review, class counts, and a map of the travelled route with start and finish markers.
 
 The street map shows actual road, building, water and locality geometry from a local OpenStreetMap extract. **Matched road** shows the route returned by local OSRM. **Raw GPS** shows the original trace for comparison. The player moves along matched road segments using the dashcam timestamps and pauses the map indicator between unmatched segments. **Sync video** appears when the browser lets the map connect to the annotated video player.
 
@@ -151,15 +151,35 @@ transfers from the best general checkpoint. Defaults use AdamW, 512 px training,
 batch 4, ten frozen layers, zero workers and ten epochs per model. Inspect each
 run’s results.csv and weights/ under runs/yolo11. After interruption repeat
 the same command with the same data to resume from a saved last.pt.
-Use a new --output directory for another experiment. Only the default directory
-is auto-selected. Both held-out tests run at 960 px and write separate metrics
-JSON files. The ready marker appears after both class checks and positive AP50
-checks pass. This checks basic operation only. Review the reports and trial a
-new drive before claiming better accuracy. Restart Streamlit to load the pair.
-Move the ready marker out of that directory and restart to use the bundled pair.
-The historical scores below describe the YOLOv8 checkpoints.
+Use a new --output directory for another experiment. Review both metrics JSON files and the video results
+before deploying a new run. The script tests at the training resolution with
+NMS IoU 0.50. It writes combined.pt, guardrails.pt and a ready marker in the
+output folder. The marker means both evaluations completed with positive AP50.
+Deployment is manual. Replace both corresponding yolo11n-*.pt files under
+models/ together and restart Streamlit. Keep a backup for rollback.
 
-## Prepare one training dataset
+### YOLO11 evaluation
+
+Each model ran 10 epochs using the settings above on an 8 GB M2. The
+general split contained 6,834 training images and 1,535 validation images.
+The specialist split contained 1,347 training images and 396 validation images.
+
+| Model | Test images | Precision | Recall | AP50 | AP50–95 |
+|---|---:|---:|---:|---:|---:|
+| Four-class mean | 1,383 | 80.09% | 67.29% | 73.46% | 47.43% |
+| Guardrail specialist | 209 | 80.24% | 79.38% | 83.27% | 55.39% |
+
+Ultralytics validation at 512 px, batch 4, MPS. Precision and recall come from
+the validator's operating point. The dashboard applies 0.30 confidence.
+An earlier 960 px test with batch 1 and default validation NMS returned
+26.50% and 21.92% AP50 respectively. The lower 960 px results prompted a
+resolution check. Test data informed the deployment setting, so verify on
+independent drives before making field accuracy claims. Track counting and
+GPS accuracy need separate ground truth.
+
+## Historical YOLOv8 training
+
+### Prepare one training dataset
 
 From the project root, merge the four supplied Roboflow exports into one YOLO detection dataset. Choose a new destination for the merge.
 
@@ -226,7 +246,7 @@ Chainage and guardrail length require a synchronized position log and verified p
 | `config/` | Model path, display class names, and default confidence |
 | `src/` | Detection, video processing, inventory, and count comparison |
 | `assets/` | Dashboard styling and highway photograph |
-| `training/` | Combined dataset preparation and YOLOv8 fine-tuning |
+| `training/` | Combined dataset preparation and YOLO11 fine-tuning |
 | `models/guardrail-specialist.pt` | Supplemental detector for guardrails in the video workflow |
 | `models/roadside-combined-v5.pt` | Active checkpoint fine-tuned on the combined seven exports and reviewed dashcam frames |
 | `models/roadside-balanced-v4.pt` | Previous checkpoint used to initialize the combined training run |

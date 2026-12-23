@@ -49,17 +49,22 @@ V4 | Balanced four-class detector
 V5 | Combined training dataset
 - Combined the original and supplementary Roboflow exports, Kaggle speed-breaker data and reviewed dashcam frames.
 - Screened duplicates and overlap across splits, then fine-tuned the V4 checkpoint for three epochs at 640 px.
-- Saved models/roadside-combined-v5.pt, which supplies general asset predictions in the current V6 app.
+- Saved models/roadside-combined-v5.pt, which supplies general asset predictions in the V6 app.
 
 V6 | Guardrail specialist and the current video survey
 - Added models/guardrail-specialist.pt and combined its rail detections with useful V5 rail boxes before tracking.
 - Fixed the dashboard's inference size at 960 px for original dashcam video and automatically showed the annotated output.
 - Kept class counts and candidate review, including class corrections and duplicate or false-positive exclusions.
 
-V6 MAP EXTENSIONS | Current application
+V6 MAP EXTENSIONS | Journey map
 - Added GPS extraction from the same video, then joined asset tracks to the route using video time.
 - Added approximate roadside markers, a 3D overview and offline locality names for India.
 - Added real OpenStreetMap streets, local OSRM matching, raw GPS comparison and timestamp-based journey playback.
+
+YOLO11 | Current application
+- Trained two YOLO11 Nano detectors for 10 epochs each at 512 px.
+- Started the general model from pretrained weights on 6,834 training images.
+- Adapted its best checkpoint to 1,347 specialist training images for rails.
 
 03  WHAT THE CURRENT APP DOES
 -----------------------------
@@ -71,7 +76,7 @@ V6 MAP EXTENSIONS | Current application
         [OpenCV video frames]                  [Overlay or embedded GPS]
                   |                                         |
                   v                                         v
-        [YOLOv8 asset boxes]                    [Time-stamped GPS fixes]
+        [YOLO11 asset boxes]                    [Time-stamped GPS fixes]
                   |                                         |
                   v                                         v
         [BoT-SORT track IDs]                       [OSRM road geometry]
@@ -93,8 +98,8 @@ clip and its elapsed video clock.
 1. Upload the original dashcam video and choose Run survey. Streamlit stages
    the clip locally. OpenCV decodes the source frames and reads details such
    as frame size, frame rate and elapsed video time.
-2. The YOLOv8 detector predicts bounding boxes, asset classes and confidence
-   scores. The V5 checkpoint handles the four classes. The V6 specialist adds
+2. The YOLO11 detector predicts bounding boxes, asset classes and confidence
+   scores. The general checkpoint handles the four classes. The rail specialist adds
    guardrail boxes that the general detector may miss.
 3. BoT-SORT associates detections across frames and assigns track IDs.
    Guardrail boxes from the two models are checked for overlap before the
@@ -125,7 +130,7 @@ How to read the three outputs
 
 04  MODEL, TRACKING AND VIDEO PROCESSING
 --------------------------------------
-YOLOv8 is the object detection model. During training it learns from images
+YOLO11 is the object detection model. During training it learns from images
 with class labels and bounding boxes. During a survey it returns a box and a
 score for each prediction. The current default confidence cutoff is 0.30.
 A higher cutoff filters weaker detections and can miss distant assets. The
@@ -144,16 +149,16 @@ Detection  = a box, class and score in one frame
 Tracking   = the sequence of detections associated with one temporary ID
 Inventory  = the survey record attached to a candidate, with review status
 
-The general and guardrail models have different roles. V5 handles the shared
-four-class task. V6 adds a specialist prediction pass for rails. The app
+The general and guardrail models have different roles. The general model handles the shared
+four-class task. The app adds a specialist prediction pass for rails. The app
 checks overlap between rail boxes using IoU, or intersection over union.
 IoU divides the area shared by two boxes by their combined area. BoT-SORT
 then associates the boxes over time. A track can break during occlusion or
 reappear with a new ID, so review is needed for a physical asset count.
 
 The detector uses an IoU setting of 0.50 when suppressing competing boxes
-in a frame. In the separate guardrail fusion step, a V5 box is dropped if
-its IoU with a specialist box exceeds 0.35. Disjoint V5 rail boxes can still
+in a frame. In the separate guardrail fusion step, a general box is dropped if
+its IoU with a specialist box exceeds 0.35. Disjoint general rail boxes can still
 be passed to the guardrail tracker. During review, the candidate starts with
 the class reported most often on its track, with confidence used to break
 ties. The highest-scoring frame for that class becomes its evidence image.
@@ -169,11 +174,9 @@ These are example scores. If the 0.64 box is a real distant pole, raising the
 cutoff to 0.85 loses it. If it is a false positive, that same change helps.
 Evaluate precision and recall on labeled drives before choosing a cutoff.
 
-640 px and 960 px refer to the model's input size. The 960 px survey pass
-gives smaller objects more pixels at the cost of processing time. The source
-video can still be 2560 x 1440. The current dashboard uses CPU inference.
-An epoch is one pass through the training set. Training at 640 px and using
-the resulting weights for inference at 960 px are separate settings.
+The dashboard uses 512 px CPU inference. Training used Apple Metal, batch 4,
+AdamW and 10 frozen layers. One epoch covers the training set once.
+Video decoding and annotated playback keep the original frame detail.
 
 OpenCV reads the frames with VideoCapture, handles image crops and resizing,
 and writes JPEG evidence. Ultralytics supplies the detection and tracking
@@ -280,14 +283,12 @@ precision-recall curve for a class. AP50 uses an IoU match requirement of
 classes. mAP50-95 averages performance across IoU thresholds from 0.50 to
 0.95 in steps of 0.05, so it also tests how tightly the boxes fit.
 
-The V5 four-class checkpoint scored 59.14% mAP50, 62.74% macro precision,
-and 63.65% macro recall on 1,383 test images at 960 px. Macro means each
-class contributes equally to the average. The V6 guardrail specialist scored
-77.70% guardrail AP50 on its separate 209-image test set at 960 px. Its
-precision was 80.69% and its recall was 73.13% at 0.30 confidence. These
-results refer to the stated models and test sets. Counting accuracy on a new
-drive needs a manual list of actual assets, including any missed or repeated
-tracks. Location accuracy needs independent reference positions.
+At 512 px, the YOLO11 general detector scored 73.46% mAP50, 47.43% mAP50-95,
+80.09% mean precision and 67.29% mean recall on 1,383 test images. The
+specialist scored 83.27% AP50, 55.39% AP50-95, 80.24% precision and 79.38%
+recall on its own 209-image test. Precision and recall use the validator's
+operating point. The resolution choice used these results. Confirm performance
+on fresh drives with manually verified counts and locations.
 
 Worked example for questions about precision and recall
 Suppose reviewers verify 12 real assets. The model predicts 10, and eight
@@ -398,7 +399,7 @@ what the reviewer has verified in the inventory.
 
 09  TOOLS AND CODE TO KNOW BEFORE THE DEMO
 ----------------------------------------
-Python 3.12 and Streamlit run the dashboard. Ultralytics 8.4.219 wraps YOLOv8
+Python 3.12 and Streamlit run the dashboard. Ultralytics 8.4.219 wraps YOLO11
 and the tracker on top of PyTorch. OpenCV, NumPy and FFmpeg handle frame and
 video work. Optional OCR and metadata tools are ExifTool, Apple Vision and
 Tesseract. The runtime uses files, CSV, GeoJSON and local SQLite map data.
@@ -409,7 +410,7 @@ Tesseract. The runtime uses files, CSV, GeoJSON and local SQLite map data.
   src/detector.py             General and specialist detection
   src/video_processor.py      Decode, track, annotate and retain evidence
   training/                   Dataset preparation and fine-tuning commands
-  models/                     V2 to V6 checkpoints used by the project
+  models/                     Current YOLO11 and historical weights
   extract_gps.py              Standalone GPS sample and route export
   src/video_gps.py            Choose embedded GPS or on-screen OCR
   src/observations.py         Join asset times to GPS positions
@@ -449,7 +450,7 @@ Demo order
 
 Short explanation to say in the presentation
 Our project helps a road survey team turn car dashcam video into an asset
-inventory. YOLOv8 detects light poles, crossings, speed breakers and
+inventory. YOLO11 detects light poles, crossings, speed breakers and
 guardrails. BoT-SORT follows each detection across frames, and the reviewer
 can confirm, correct or remove candidates with an evidence image. We read
 GPS from the same video and match the drive to OpenStreetMap roads using
@@ -472,11 +473,9 @@ A    V1 estimated pedestrian counts from road video and filtered likely
      V5 improved training coverage. V6 added the guardrail specialist, and
      the later V6 work joined the survey to GPS and road-matched playback.
 
-Q03  Why are the two deployed model files called V5 and V6?
-A    V6 names the application iteration. It uses the tested V5 checkpoint
-     for general four-class detection and a V6 specialist for guardrails.
-     Both are YOLOv8 checkpoints. The app combines their rail detections
-     before running guardrail tracking.
+Q03  Why are there two YOLO11 models?
+A    The general model predicts all four classes. The specialist focuses on
+     rails. The pipeline merges rail boxes before tracking them.
 
 Q04  What is the difference between a box, a track and a confirmed asset?
 A    A box is one detection in one frame. A track joins detections that
@@ -498,11 +497,9 @@ A    Asset visibility changes quickly as the car moves, and BoT-SORT benefits
      frames. Reading it every second captures the position updates with
      less OCR work. Both processes still save elapsed video times.
 
-Q07  Why run the dashboard at 960 px when several models trained at 640 px?
-A    A larger inference input can retain more detail for a far-side pole.
-     YOLOv8 resizes the input at prediction time. Higher resolution takes
-     more compute, so compare speed and recall on the same set of drives
-     when testing whether a different inference resolution is worthwhile.
+Q07  Why 512 px?
+A    Both models trained at 512 px and worked better there in our evaluation.
+     The command-line runner also supports 960 px.
 
 Q08  Can we get better results by changing confidence from 0.30 to 0.85?
 A    The higher cutoff removes weak predictions and can also remove true
@@ -513,13 +510,13 @@ A    The higher cutoff removes weak predictions and can also remove true
 Q09  What is IoU and why do we use different IoU thresholds?
 A    IoU measures the overlap of two boxes. The detector uses overlap to
      suppress competing predictions in a frame. Guardrail fusion uses 0.35
-     to prefer a specialist box over a nearby V5 box. AP50 uses 0.50 for
+     to prefer a specialist box over a nearby general box. AP50 uses 0.50 for
      matching predicted and labeled boxes during evaluation.
 
 Q10  Why train a separate guardrail model?
 A    Rails have long shapes and different materials, and either road side
      can be hard to see. The specialist saw focused bridge and metal rail
-     examples. The fusion step keeps disjoint V5 boxes if the specialist
+     examples. The fusion step keeps disjoint general boxes if the specialist
      misses them. The output still needs review for repeated rail segments.
 
 Q11  What exactly came from Roboflow and Kaggle?
@@ -546,11 +543,9 @@ A    Precision is the fraction of predictions that are correct at an
      cutoffs. mAP50 averages class AP with an IoU match threshold of 0.50.
      mAP50-95 also averages across stricter IoU thresholds up to 0.95.
 
-Q15  What results can we quote for the current project?
-A    Quote V5's 59.14% mAP50 on its 1,383-image four-class test set and the
-     guardrail specialist's 77.70% AP50 on its separate 209-image rail test.
-     Both used 960 px evaluation. Report each with its scope. A field
-     inventory would also need accuracy checks on independent drives.
+Q15  What results can we quote?
+A    General mAP50 was 73.46% and specialist AP50 was 83.27% on separate
+     image sets. We still need independent field counts for survey accuracy.
 
 GPS, mapping and the demo
 
@@ -625,8 +620,8 @@ A    The GitHub repo contains model weights and application code. Detailed
 ------------------------
 Project README and run instructions
 https://github.com/pruthvimotade/CDAC_Project
-Ultralytics YOLOv8, tracking and evaluation
-https://docs.ultralytics.com/models/yolov8/
+Ultralytics YOLO11, tracking and evaluation
+https://docs.ultralytics.com/models/yolo11/
 https://docs.ultralytics.com/modes/track/
 https://docs.ultralytics.com/guides/yolo-performance-metrics/
 OpenCV video capture and processing

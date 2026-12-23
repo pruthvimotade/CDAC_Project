@@ -63,7 +63,7 @@ class GuardrailVideoTracker:
             fallback = torch.cat((base_boxes.xyxy, base_boxes.conf[:, None], base_boxes.cls[:, None]), 1)
             if len(rail_boxes) and len(fallback):
                 # Assign an overlapping section to the specialist. Keep the opposite side
-                # and other disjoint sections offered by V5.
+                # and other disjoint sections offered by the general detector.
                 overlaps = box_iou(fallback[:, :4], rail_boxes[:, :4])
                 fallback = fallback[~(overlaps > 0.35).any(1)]
             rail_boxes = torch.cat((rail_boxes, fallback))
