@@ -1,6 +1,6 @@
 # Dashcam Object Detection
 
-The CDAC pilot finds four roadside assets in car-mounted dashcam footage: **light poles, zebra crossings, guardrails, and speed breakers**. It uses the supplied YOLOv8 checkpoint, BoT-SORT for tracking, OpenCV for video processing, and Streamlit for review.
+The CDAC pilot finds four roadside assets in car-mounted dashcam footage: **light poles, zebra crossings, guardrails, and speed breakers**. It uses a four-class detector and a guardrail specialist, BoT-SORT for tracking, OpenCV for video processing, and Streamlit for review.
 
 The video workflow makes clip-level asset candidates. Reviewers verify each candidate against a timestamped evidence image. A candidate may be confirmed, corrected to another class, or excluded as a duplicate or false positive.
 
@@ -16,9 +16,19 @@ python3.12 -m venv .venv
 
 On Windows, use `py -3.12 -m venv .venv` and use `.venv\Scripts\python.exe` for the last two commands. The app uses `models/roadside-combined-v5.pt` and installs its FFmpeg runtime with the Python dependencies.
 
+## Which weights are active?
+
+A fresh clone uses the bundled YOLOv8 general and guardrail weights. A locally
+completed YOLO11 run takes priority on the next app start. Check both paths
+from the project root (use your environment's Python on Windows).
+
+```sh
+.venv/bin/python -c "from config.config import MODEL_PATH, GUARDRAIL_MODEL_PATH; print(MODEL_PATH, GUARDRAIL_MODEL_PATH)"
+```
+
 ## Process a video
 
-1. Upload an original dashcam clip and choose **Run survey**. The dashboard extracts camera GPS from the video and runs the V6 detector using its default threshold.
+1. Upload an original dashcam clip and choose **Run survey**. The dashboard extracts camera GPS from the video and runs the configured detector pair using its default threshold.
 2. Open a candidate, inspect its evidence frame, and confirm it, correct its class, or exclude it. Confirm a physical object once per clip. For guardrails, use one record per visibly continuous segment. Review short tracks and interrupted tracks carefully.
 3. Download the annotated MP4 and the confirmed inventory with evidence. The evidence ZIP holds the CSV and JPEGs together. Download the candidate audit CSV to retain pending and excluded rows. Streamlit keeps reviews for the current session, so save the exports before closing it.
 4. **Object counts** shows tracked candidates, confirmed tracks, pending reviews, exclusions and mapped tracks for each class. The journey map updates when you save a review.
@@ -98,6 +108,56 @@ osrm-routed --algorithm mld --ip 127.0.0.1 --port 5005 output_videos/map-data/re
 Keep OSRM running while using Streamlit. The app checks `output_videos/map-data/basemap.sqlite3` and `http://127.0.0.1:5005` by default. Set `DASHCAM_OSM_DB` for another local basemap and `DASHCAM_OSRM_URL` for another loopback routing service. The app keeps raw GPS and the asset inventory available outside the prepared area or when OSRM is unavailable. For satellite mode, set `DASHCAM_SATELLITE_TILES` to the loopback XYZ URL of imagery you are authorized to serve, such as `http://127.0.0.1:8080/{z}/{x}/{y}.png`.
 
 Street geometry is © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). The generated basemap retains selected road, building, water, park, and landmark geometries from the supplied extract. The map renders those public vectors locally with Leaflet.
+
+### GPS and map troubleshooting on a teammate’s laptop
+
+Start in the cloned folder containing app.py. On Windows use PowerShell:
+
+```powershell
+py -3.12 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe -m streamlit run app.py
+```
+
+1. **No GPS route** — Upload the original recording. A messenger export can strip metadata or crop the overlay. The F7N reader is bundled. For timed metadata install ExifTool. For other printed layouts install Tesseract with English data or use Apple Vision on macOS. On Mac run `brew install exiftool tesseract`. On Windows put exiftool.exe and tesseract.exe on PATH and restart VS Code. Verify with `exiftool -ver` and `tesseract --version` in the same terminal used for Streamlit.
+2. **Check extraction independently** — Run the following in the project folder using the original video. Replace the example path. This uses the dashboard’s automatic reader, including its fallback paths. Two or more distinct reliable positions are needed to draw a journey. A count of zero means the app could not recover a usable trace.
+
+```sh
+python -c "from pathlib import Path; from src.video_gps import read_video_gps; from src.gps import build_route; samples,source=read_video_gps(Path('clip.mp4')); print(source,len(samples),len(build_route(samples)))"
+```
+
+Use the activated project environment for this command. For an F7N overlay inspect gps_samples.csv from the standalone extractor above to see unreadable samples. No CSV upload is required.
+3. **Trace appears but streets are missing** — The generated basemap, routing graph and original videos live outside Git. Download a road extract covering the drive. Put it at `output_videos/map-data/region.osm.pbf` before running the preparation commands above. A Pune extract covers only its region. A teammate with the same coverage can also provide a copy of basemap.sqlite3 and the complete matching region.osrm.* set built with a compatible OSRM version. Keep their common prefix, e.g. use pune.osrm in the server command for pune.osrm.* files.
+4. **Windows street map** — Run the full stack inside Ubuntu on WSL2 to keep OSRM and Streamlit on the same localhost. Install Python 3.12 with venv, Osmium, ExifTool, Tesseract and OSRM backend tools inside Ubuntu. Use the Mac-style Python commands there. Replace the Homebrew profile expression in osrm-extract with the actual path to the OSRM car.lua profile. Keep the profiles/lib directory with it.
+5. **Streets appear but matching fails** — Keep osrm-routed running in a second terminal on port 5005. For the Pune example open http://127.0.0.1:5005/nearest/v1/driving/73.7694,18.5213?number=1 locally. A successful response contains code Ok. Check that the returned street is nearby. Restart Streamlit after changing the map data or service. The map reports approximate camera observations. Pole marker offsets only visualize estimated side.
+
+## Train both YOLO11 Nano models
+
+Use Python 3.12 with the dependencies above. Supply a prepared parent directory containing
+combined/ and guardrails/. Each needs data.yaml and train, val and test folders
+with images/ and labels/ inside. The combined names list must be Zebra Crossing,
+Guardrail, Light Pole, Speed Breaker in that order. The specialist has only
+Guardrail (class 0). The script rewrites dataset roots in run-local YAML copies.
+The general preparation script below covers the original four exports only.
+
+```sh
+.venv/bin/python -m training.train_pair /path/to/prepared-parent --device mps --epochs 10
+```
+
+Use --device cpu on CPU systems or --device 0 for a configured CUDA GPU.
+The first run needs the official yolo11n.pt weights (automatic download or place
+in runs/yolo11/). The general detector starts from those weights. The specialist
+transfers from the best general checkpoint. Defaults use AdamW, 512 px training,
+batch 4, ten frozen layers, zero workers and ten epochs per model. Inspect each
+run’s results.csv and weights/ under runs/yolo11. After interruption repeat
+the same command with the same data to resume from a saved last.pt.
+Use a new --output directory for another experiment. Only the default directory
+is auto-selected. Both held-out tests run at 960 px and write separate metrics
+JSON files. The ready marker appears after both class checks and positive AP50
+checks pass. This checks basic operation only. Review the reports and trial a
+new drive before claiming better accuracy. Restart Streamlit to load the pair.
+Move the ready marker out of that directory and restart to use the bundled pair.
+The historical scores below describe the YOLOv8 checkpoints.
 
 ## Prepare one training dataset
 
