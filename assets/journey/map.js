@@ -11,14 +11,14 @@
 
   const context = (kind) => data.context.features.filter((feature) => feature.properties.kind === kind);
   const mainRoad = (feature) => feature.properties.priority >= 6;
-  const roadWidth = (feature) => mainRoad(feature) ? 4.25 : 2.3;
+  const roadWidth = (feature) => mainRoad(feature) ? 9 : 3.5;
   const street = L.layerGroup([
-    L.geoJSON(context("green"), {style: {color: "#c2dab8", weight: 1, fillColor: "#d9e9d2", fillOpacity: 0.8}}),
-    L.geoJSON(context("water"), {style: {color: "#a3cddf", weight: 1, fillColor: "#b9ddeb", fillOpacity: 0.8}}),
-    L.geoJSON(context("waterway"), {style: {color: "#a0cde3", weight: 2}}),
-    L.geoJSON(context("building"), {style: {color: "#d7d6d0", weight: 0.6, fillColor: "#e4e1da", fillOpacity: 0.7}}),
-    L.geoJSON(context("road"), {style: (f) => ({color: mainRoad(f) ? "#c6bba5" : "#d6dce0", weight: roadWidth(f) + 1.6})}),
-    L.geoJSON(context("road"), {style: (f) => ({color: mainRoad(f) ? "#fff1cc" : "#fff", weight: roadWidth(f)})}),
+    L.geoJSON(context("green"), {style: {color: "#a7d2bc", weight: 1, fillColor: "#c2e3cd", fillOpacity: 0.8}}),
+    L.geoJSON(context("water"), {style: {color: "#85c7db", weight: 1, fillColor: "#a4daeb", fillOpacity: 0.8}}),
+    L.geoJSON(context("waterway"), {style: {color: "#82c6dc", weight: 2}}),
+    L.geoJSON(context("building"), {style: {color: "#cdd5d7", weight: 0.6, fillColor: "#dde4e6", fillOpacity: 0.7}}),
+    L.geoJSON(context("road"), {style: (f) => ({color: mainRoad(f) ? "#cebfa7" : "#d6dce0", weight: roadWidth(f) + 1.6})}),
+    L.geoJSON(context("road"), {style: (f) => ({color: mainRoad(f) ? "#ffe5af" : "#fff", weight: roadWidth(f)})}),
   ]).addTo(map);
   const streetLabels = L.layerGroup().addTo(map);
   const labelCandidates = [
@@ -42,13 +42,30 @@
     const placed = [];
     const names = new Set();
     const bounds = map.getBounds();
+    const viewport = L.bounds(map.containerPointToLayerPoint([0,0]), map.containerPointToLayerPoint(map.getSize()));
     for (const feature of labelCandidates) {
       const {kind, name, priority} = feature.properties;
       if (!name || names.has(name) || (kind === "road" && priority < 6 && map.getZoom() < 15.5)) continue;
       const path = feature.geometry.coordinates;
-      const location = latLng(kind === "road" ? path[Math.floor(path.length / 2)] : path);
+      let location = latLng(kind === "road" ? path[Math.floor(path.length / 2)] : path);
+      if (kind === "road") {
+        // Long highways can cross the viewport with their midpoint far outside it.
+        for (let i = 1; i < path.length; i++) {
+          const segment = L.LineUtil.clipSegment(map.latLngToLayerPoint(latLng(path[i-1])),
+            map.latLngToLayerPoint(latLng(path[i])), viewport);
+          if (segment) {
+            location = map.layerPointToLatLng(segment[0].add(segment[1]).divideBy(2));
+            break;
+          }
+        }
+      }
       if (!bounds.contains(location)) continue;
       const pixel = map.latLngToContainerPoint(location);
+      if (kind === "road") {
+        pixel.y += pixel.y > map.getSize().y / 2 ? -24 : 24;
+        pixel.x = Math.min(map.getSize().x - 90, Math.max(90, pixel.x));
+        location = map.containerPointToLatLng(pixel);
+      }
       const extent = Math.max(48, name.length * 7);
       if (placed.some((other) => Math.abs(pixel.x - other.x) < (extent + other.width) / 2 + 10
           && Math.abs(pixel.y - other.y) < 24)) continue;
@@ -63,7 +80,7 @@
   }
 
   const satelliteButton = byId("satellite");
-  satelliteButton.disabled = !data.satellite;
+  satelliteButton.hidden = !data.satellite;
   const satellite = data.satellite
     ? L.tileLayer(data.satellite, {attribution: "Locally configured satellite imagery", maxNativeZoom: 18, maxZoom: 21})
     : null;
@@ -106,7 +123,7 @@
   }
   const match = L.layerGroup([
     L.geoJSON(data.matched, {style: {color: "#fff", opacity: 0.98, weight: 10, lineCap: "round", lineJoin: "round"}}),
-    L.geoJSON(data.matched, {style: {color: "#176bf0", opacity: 1, weight: 6, lineCap: "round", lineJoin: "round"}}),
+    L.geoJSON(data.matched, {style: {color: "#0064d2", opacity: 1, weight: 6, lineCap: "round", lineJoin: "round"}}),
   ]).addTo(map);
   data.matched.features.forEach((feature, index) => {
     if (index % 2 !== 0 || feature.properties.distance < 18) return;
@@ -129,13 +146,20 @@
   const rawControl = byId("raw-toggle");
   const matchedControl = byId("matched-toggle");
   const hasMatch = data.matched.features.length > 0 || data.stationary.length > 0;
-  if (!hasMatch) {
-    raw.addTo(map);
-    rawControl.checked = true;
-    matchedControl.checked = false;
-    matchedControl.disabled = true;
-    byId("route-info").textContent = "Raw GPS only";
+  const gpsLegs = data.raw.features.filter(f => f.geometry.type === "LineString");
+  const missing = gpsLegs.filter(({properties: p}) =>
+    !data.matched.features.some(({properties: m}) => m.start <= p.start && m.end >= p.end)
+    && !data.stationary.some(([s,e]) => s <= p.start && e >= p.end));
+  const playable = hasMatch || gpsLegs.length > 0;
+  if (missing.length) {
+    L.geoJSON(missing, {style: {color:"#1667bd",weight:5,dashArray:"8 6"}}).addTo(map);
+    byId("route-info").textContent = "Dashed blue · GPS estimate";
   }
+  if (!hasMatch) {
+    matchedControl.parentElement.hidden = true;
+    rawControl.parentElement.hidden = true;
+  }
+  if (!playable) byId("route-info").textContent = "Playback requires two reliable GPS fixes within 45 seconds.";
   rawControl.addEventListener("change", () => rawControl.checked ? raw.addTo(map) : raw.remove());
   matchedControl.addEventListener("change", () => matchedControl.checked ? match.addTo(map) : match.remove());
 
@@ -286,8 +310,8 @@
   seek.max = data.duration;
   const follow = byId("follow");
   const play = byId("play");
-  play.disabled = !hasMatch;
-  seek.disabled = !hasMatch;
+  play.disabled = !playable;
+  seek.disabled = !playable;
   const vehicle = L.marker([0, 0], {interactive: false, zIndexOffset: 1000,
     icon: L.divIcon({className: "", html: '<div class="vehicle"></div>', iconSize: [16, 16], iconAnchor: [8, 8]})});
   const orderedLegs = data.matched.features.slice().sort((a, b) => a.properties.start - b.properties.start);
@@ -317,9 +341,18 @@
       coordinate = stationary[2];
     }
     if (!coordinate) {
+      const gps = lastAtOrBefore(gpsLegs, positionTime, f => f.properties.start);
+      if (gps && positionTime <= gps.properties.end) {
+        const {start, end} = gps.properties;
+        coordinate = pointOnLeg(gps, (positionTime-start)/(end-start)).coordinate;
+      }
+    }
+    if (!coordinate) {
+      if (playable) byId("route-info").textContent = "No reliable GPS at this timestamp";
       vehicle.remove();
       return;
     }
+    byId("route-info").textContent = missing.length ? "Dashed blue · GPS estimate" : "";
     vehicle.setLatLng(latLng(coordinate));
     if (!map.hasLayer(vehicle)) vehicle.addTo(map);
     vehicle.getElement().querySelector(".vehicle").classList.toggle("moving", playing);
@@ -351,7 +384,9 @@
       pause();
       return;
     }
-    if (positionTime >= data.duration) changeTime(0);
+    const firstFix = Math.min(gpsLegs[0]?.properties.start ?? Infinity,
+      orderedLegs[0]?.properties.start ?? Infinity, data.stationary[0]?.[0] ?? Infinity);
+    if (positionTime >= data.duration || positionTime < firstFix) changeTime(firstFix);
     playing = true;
     play.textContent = "Pause";
     lastTick = performance.now();

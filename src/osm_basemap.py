@@ -113,7 +113,9 @@ def route_bounds(route: Sequence[RoutePoint]) -> tuple[float, float, float, floa
 
 
 def read_osm_context(route: Sequence[RoutePoint]) -> dict:
-    path = Path(os.environ.get("DASHCAM_OSM_DB", str(DEFAULT_OSM_DB)))
+    expanded = DEFAULT_OSM_DB.with_name("survey.sqlite3")
+    default = expanded if expanded.is_file() else DEFAULT_OSM_DB
+    path = Path(os.environ.get("DASHCAM_OSM_DB", str(default)))
     features = []
     west, south, east, north = route_bounds(route)
     if path.is_file():

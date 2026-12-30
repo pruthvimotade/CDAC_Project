@@ -10,3 +10,5 @@ input_videos/*
 output_videos/*
 runs/
 *.log
+
+.DS_Store

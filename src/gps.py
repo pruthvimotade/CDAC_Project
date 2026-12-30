@@ -123,6 +123,13 @@ def parse_sample(
         raise ValueError("Frame number and elapsed time must be nonnegative")
 
     text = unicodedata.normalize("NFKC", raw_text).upper().replace("−", "-")
+    # Vision can read the F7N colon as º or x and its decimal as a gap or dash.
+    # Only repair a paired, fixed-precision overlay next to its speed unit.
+    text = re.sub(
+        rf"({_SPEED_UNIT})\s+([NS])[:=;°OX]?\s*(\d{{1,2}})[., -](\d{{4}})\s+"
+        r"([EW])[:=;°OX]?\s*(\d{1,3})[., -](\d{4})(?!\d)",
+        r"\1 \2:\3.\4 \5:\6.\7", text,
+    )
     readings = _read_coordinates(text)
     coordinates: dict[str, float | None] = {}
     diagnostics = []

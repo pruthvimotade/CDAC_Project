@@ -21,7 +21,6 @@ from src.map_matching import RoadMatch, cumulative_distances, match_route
 from src.observations import AssetObservation
 from src.osm_basemap import read_osm_context
 from src.place_names import nearby_place, places_near_route
-from src.route_map import make_route_deck
 
 _CLIENT = PROJECT_DIR / "assets" / "journey"
 _COLORS = {"Light Pole": "#b66904", "Speed Breaker": "#b23b42", "Zebra Crossing": "#38485c"}
@@ -45,7 +44,13 @@ def _raw_route(route: Sequence[RoutePoint]) -> dict:
         # Keep suspect fixes as points. A dashed raw line never bridges a GPS gap.
         if first.suspicious_jump or second.suspicious_jump or second.elapsed_seconds - first.elapsed_seconds > 45:
             continue
-        features.append(_line_feature([(first.longitude, first.latitude), (second.longitude, second.latitude)], {}))
+        if second.elapsed_seconds <= first.elapsed_seconds:
+            continue
+        coords = [(first.longitude, first.latitude), (second.longitude, second.latitude)]
+        features.append(_line_feature(coords, {
+            "start": first.elapsed_seconds, "end": second.elapsed_seconds,
+            "cumulative": cumulative_distances(coords),
+        }))
     features.extend(_point_feature((point.longitude, point.latitude), {
         "time": point.elapsed_seconds, "speed": point.speed_kmh, "flagged": point.suspicious_jump,
     }) for point in route)
@@ -181,20 +186,13 @@ def show_journey_map(
     if match.legs:
         st.caption(f"{len(match.fixes)} GPS positions matched · Confidence {min(leg.confidence for leg in match.legs):.0%}–"
                    f"{max(leg.confidence for leg in match.legs):.0%}")
-    else:
-        st.info("The raw GPS trace is available. Journey playback needs a road match from local OSRM.")
-    if not context["features"]:
-        st.caption("Nearby names are shown where available. Detailed street geometry requires a local OpenStreetMap extract for this area.")
-
-    view = st.radio("Map view", ("Street map", "3D"), horizontal=True, key="survey-map-view")
-    if view == "3D":
-        st.pydeck_chart(make_route_deck(route, observations, places=places, tilted=True,
-                                       matched_paths=[leg.coordinates for leg in match.legs]), height=530,
-                        alt="3D GPS route with approximate assets and nearby place names")
-        st.caption("Right-drag to rotate. Raised pin heights are for display.")
-    else:
-        st.iframe(_map_document(route, observations, match, context, places, samples, duration), height=796,
-                  alt="Interactive street map, vehicle playback and asset details")
+    if match.status != "Matched":
+        st.caption("Dashed sections interpolate between GPS fixes. Playback skips unreliable gaps.")
+    roads = [f for f in context["features"] if f["properties"]["kind"] == "road"]
+    if not roads:
+        st.info("No street geometry for this area in the local map. Showing available GPS positions.")
+    st.iframe(_map_document(route, observations, match, context, places, samples, duration),
+              height=855, alt="Street map, vehicle playback and asset details")
 
     export = _features(_raw_route(route)["features"] + _matched_route(match)["features"]
                        + _asset_features(observations, evidence=False)["features"])

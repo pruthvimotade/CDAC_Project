@@ -30,6 +30,7 @@ from src.journey_map import show_journey_map
 from src.observations import AssetObservation, map_observations, read_saved_candidates
 from src.route_map import read_route_csv
 from src.video_gps import read_video_gps
+from src.survey_filters import SurveySettings
 from src.video_processor import VideoResult, process_video
 
 if TYPE_CHECKING:
@@ -81,7 +82,8 @@ def stage_video(uploaded: UploadedFile, directory: Path) -> Path:
     return input_path
 
 
-def run_survey(uploaded: UploadedFile, confidence: float) -> SurveyRun:
+def run_survey(uploaded: UploadedFile, confidence: float,
+               settings: SurveySettings = SurveySettings()) -> SurveyRun:
     directory = TemporaryDirectory(prefix="roadside-survey-")
     run_path = Path(directory.name)
     progress = st.progress(0)
@@ -105,6 +107,7 @@ def run_survey(uploaded: UploadedFile, confidence: float) -> SurveyRun:
             confidence=confidence,
             image_size=960,
             progress=update_progress,
+            settings=settings,
         )
         status.write("Reading GPS from the video…")
         try:
@@ -201,6 +204,10 @@ def show_review(run: SurveyRun) -> None:
                 f"· {candidate.hits} tracked frames"
             ),
         )
+        if candidate.source_track_ids:
+            evidence.caption("Joined tracker IDs " + ", ".join(map(str, candidate.source_track_ids))
+                             + f" · {candidate.first_seen_s:.1f}–{candidate.last_seen_s:.1f} s. "
+                             "Check the video for a break between assets.")
         if candidate.hits == 1:
             evidence.caption("Seen in one tracked frame. Check the evidence before confirming.")
 
@@ -277,18 +284,68 @@ def show_counts(run: SurveyRun, observations: list[AssetObservation]) -> None:
     st.caption("A candidate can be a repeat sighting. Confirmed counts reflect the review.")
 
 
+def show_dashboard_mask(uploaded, fraction):
+    """Decode once per upload and keep only a reduced frame for calibration."""
+    cached = st.session_state.get("mask_frame")
+    if cached is None or cached[0] != uploaded.file_id:
+        with TemporaryDirectory(prefix="mask-preview-") as folder:
+            cap = cv2.VideoCapture(str(stage_video(uploaded, Path(folder))))
+            try:
+                ok, frame = cap.read()
+            finally:
+                cap.release()
+        if not ok:
+            st.warning("Could not read the first frame.")
+            return
+        h, w = frame.shape[:2]
+        cached = (uploaded.file_id, cv2.resize(frame, (800, max(1, round(800*h/w)))))
+        st.session_state.mask_frame = cached
+    preview = cached[1].copy()
+    y = round(preview.shape[0]*(1-fraction))
+    if y < preview.shape[0]:
+        preview[y:] = preview[y:]*.45
+        cv2.line(preview, (0, y), (preview.shape[1]-1, y), (0, 190, 255), 2)
+    st.image(preview, channels="BGR", caption="Guardrail boxes centred in the shaded area are ignored.")
+
+
+def detection_settings(uploaded):
+    confidence = st.slider("Detection confidence threshold", .10, .90, DEFAULT_CONFIDENCE, .05)
+    rail = pole = None
+    if st.checkbox("Set separate guardrail and light pole thresholds"):
+        rail = st.slider("Guardrail primary confidence", .10, .90, confidence, .05)
+        pole = st.slider("Light pole confidence", .10, .90, confidence, .05)
+    st.caption("The specialist can recover weaker guardrails after repeated sightings.")
+    mask = st.slider("Dashboard exclusion (% from bottom)", 0, 40, 12) / 100
+    if uploaded is None:
+        st.session_state.pop("mask_frame", None)
+    if uploaded is not None and st.checkbox("Preview dashboard exclusion"):
+        try:
+            show_dashboard_mask(uploaded, mask)
+        except (OSError, ValueError, cv2.error) as error:
+            st.warning(f"Preview unavailable. {error}")
+    reflections = st.checkbox("Check low guardrails for shadows and reflections", False,
+                              help="May hide real low rails. Leave off to keep more detections.")
+    poles = st.checkbox("Check lamp boxes for a supporting pole", False,
+                        help="May hide real poles. Leave off to keep the original pole detections.")
+    recover = st.checkbox("Recover weak guardrails across three frames",
+                          help="Extends the full-frame search. May include more false alarms.")
+    memory = st.slider("Tracking memory (seconds)", .5, 5., 2., .5)
+    stitch = st.checkbox("Join matching tracks after short gaps", True,
+                         help="Applies to review candidates. Turn off and rerun to review each ID separately.")
+    reid = st.checkbox("Use appearance matching (ReID) for the main tracker",
+                       help="Experimental. Similar-looking poles can be confused. Rails use a separate tracker.")
+    return confidence, SurveySettings(dashboard_fraction=mask, rail_confidence=rail, pole_confidence=pole,
+                                      check_reflections=reflections, check_poles=poles,
+                                      buffer_seconds=memory, stitch=stitch, reid=reid, recover_rails=recover)
+
+
 def show_video_detection() -> None:
     run = st.session_state.get("survey_run")
     with st.container(border=True):
         st.subheader("Dashcam video survey")
         uploaded = st.file_uploader("Road video", type=["mp4", "avi", "mov", "mkv"])
         with st.expander("Advanced detection settings"):
-            confidence = st.slider(
-                "Detection confidence threshold", 0.10, 0.90, DEFAULT_CONFIDENCE, 0.05
-            )
-            st.caption(
-                "A higher threshold filters out weaker boxes before tracking and can miss distant assets."
-            )
+            confidence, settings = detection_settings(uploaded)
 
         if uploaded is not None:
             if run is not None and run.source_id != uploaded.file_id:
@@ -297,7 +354,7 @@ def show_video_detection() -> None:
 
             if st.button("Run survey", type="primary", width="stretch"):
                 try:
-                    run = run_survey(uploaded, confidence)
+                    run = run_survey(uploaded, confidence, settings)
                     st.session_state.survey_run = run
                 except Exception as error:
                     st.error(f"Video processing failed. {error}")
@@ -316,6 +373,14 @@ def show_video_detection() -> None:
             f"· {run.result.fps:.2f} source fps · {run.result.image_size} px model input "
             f"· threshold {run.confidence:.2f}"
         )
+        if run.result.settings is not None:
+            applied = run.result.settings
+            joins = sum(max(0, len(c.source_track_ids) - 1) for c in run.result.candidates)
+            st.caption(f"Guardrail primary {applied.rail_confidence or run.confidence:.2f} · "
+                       f"Light pole {applied.pole_confidence or run.confidence:.2f} · "
+                       f"Dashboard exclusion {applied.dashboard_fraction:.0%} · "
+                       f"{joins} "
+                       "track joins. Run the survey again to apply changed settings.")
         show_video_preview(run)
         with st.expander("Review asset candidates"):
             show_review(run)

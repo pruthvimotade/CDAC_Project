@@ -21,7 +21,9 @@ from config.config import (
 )
 from src.asset_placement import MAP_ASSET_CLASSES, PlacementEvidence
 from src.detector import GuardrailVideoTracker, load_guardrail_model, load_model, validate_confidence
+from src.continuity import PathEnds, Sample, candidate_groups
 from src.inventory import AssetCandidate
+from src.survey_filters import SurveySettings, filter_base
 
 
 @dataclass
@@ -32,6 +34,7 @@ class VideoResult:
     frames_processed: int
     fps: float
     image_size: int = DEFAULT_INFERENCE_SIZE
+    settings: SurveySettings | None = None
 
 
 @dataclass
@@ -48,6 +51,11 @@ class _Track:
     last_seen_s: float
     classes: dict[int, _Evidence] = field(default_factory=dict)
     placements: dict[int, PlacementEvidence] = field(default_factory=dict)
+    paths: dict[int, PathEnds] = field(default_factory=dict)
+
+    @property
+    def label(self):
+        return max(self.classes, key=lambda k: (self.classes[k].observations, self.classes[k].confidence))
 
 
 def _write_evidence(
@@ -97,6 +105,9 @@ def _record_frame(result, frame, time_s, tracks, frame_counts, scratch_dir, trac
         track_id += track_id_offset
         track = tracks.setdefault(track_id, _Track(time_s, time_s))
         track.last_seen_s = time_s
+        if class_id not in track.paths:
+            track.paths[class_id] = PathEnds()
+        track.paths[class_id].observe(Sample.from_box(time_s, xyxy, width, height))
         class_name = CLASS_NAMES[class_id]
         if class_name in MAP_ASSET_CLASSES:
             if class_id not in track.placements:
@@ -113,29 +124,34 @@ def _record_frame(result, frame, time_s, tracks, frame_counts, scratch_dir, trac
         track.classes[class_id] = _Evidence(time_s, score, evidence, hits)
 
 
-def _finalize_candidates(tracks: dict[int, _Track], evidence_dir: Path) -> list[AssetCandidate]:
+def _finalize_candidates(tracks: dict[int, _Track], evidence_dir: Path,
+                         settings=SurveySettings()) -> list[AssetCandidate]:
     candidates = []
-    for track_id, track in sorted(tracks.items(), key=lambda item: (item[1].first_seen_s, item[0])):
-        # Prefer the class reported most often during the track. Use score to break ties.
-        class_id, evidence = max(
-            track.classes.items(), key=lambda item: (item[1].observations, item[1].confidence)
-        )
+    for ids in candidate_groups(tracks, settings):
+        track_id = ids[0]
+        class_id = tracks[track_id].label
+        pieces = [tracks[k].classes[class_id] for k in ids]
+        evidence = max(pieces, key=lambda item: item.confidence)
         candidate_id = f"T{track_id:05d}"
         evidence_path = evidence_dir / f"{candidate_id}.jpg"
         evidence.path.rename(evidence_path)
-        placement = track.placements.get(class_id)
+        placement = PlacementEvidence()
+        for key in ids:
+            if class_id in tracks[key].placements:
+                placement.combine(tracks[key].placements[class_id])
         candidates.append(
             AssetCandidate(
                 candidate_id=candidate_id,
                 class_name=CLASS_NAMES[class_id],
                 track_id=track_id,
-                first_seen_s=track.first_seen_s,
-                last_seen_s=track.last_seen_s,
+                first_seen_s=tracks[track_id].first_seen_s,
+                last_seen_s=tracks[ids[-1]].last_seen_s,
                 best_time_s=evidence.time_s,
                 confidence=evidence.confidence,
-                hits=evidence.observations,
+                hits=sum(piece.observations for piece in pieces),
                 evidence_path=evidence_path,
-                placement=placement.estimate() if placement is not None else None,
+                placement=placement.estimate(),
+                source_track_ids=tuple(ids) if len(ids) > 1 else (),
             )
         )
     return candidates
@@ -271,20 +287,35 @@ def make_video_preview(input_path: Path, output_path: Path) -> None:
         capture.release()
 
 
-def _encode_video(capture, first_frame, fps, output, scratch_dir, progress, confidence, image_size):
+def _encode_video(capture, first_frame, fps, output, scratch_dir, progress, confidence, image_size, settings):
     height, width = first_frame.shape[:2]
     reported_frames = capture.get(cv2.CAP_PROP_FRAME_COUNT)
     total_frames = int(reported_frames) if math.isfinite(reported_frames) and reported_frames > 0 else 0
+    from ultralytics.utils import YAML
+    from ultralytics.utils.checks import check_yaml
+
     model = load_model()
     guardrail_model = load_guardrail_model()
-    guardrail_tracker = GuardrailVideoTracker(guardrail_model) if guardrail_model is not None else None
+
+    rail_score = settings.rail_confidence or confidence
+    detector_floor = min(confidence, settings.pole_confidence or confidence, rail_score)
+    config = YAML.load(check_yaml("botsort.yaml"))
+    config.update(track_buffer=settings.buffer_frames(fps), with_reid=settings.reid,
+                  track_high_thresh=min(.25, detector_floor), new_track_thresh=min(.25, detector_floor),
+                  track_low_thresh=min(.1, detector_floor/2))
+    tracker_path = scratch_dir / "survey_botsort.yaml"
+    YAML.save(tracker_path, config)
+    guardrail_tracker = (GuardrailVideoTracker(guardrail_model, settings, fps, rail_score)
+                         if guardrail_model is not None else None)
     base_boxes = None
 
     def capture_detections(predictor):
         nonlocal base_boxes
-        base_boxes = predictor.results[0].boxes
+        raw = predictor.results[0]
+        base_boxes = raw.boxes
+        predictor.results[0] = filter_base(raw, confidence, settings, guardrail_tracker is not None)
 
-    if guardrail_tracker is not None:
+    if hasattr(model, "add_callback"):
         # Run before YOLO installs its tracking callback so disjoint rails remain
         # available even when the four-class tracker drops a detection.
         model.add_callback("on_predict_postprocess_end", capture_detections)
@@ -308,14 +339,14 @@ def _encode_video(capture, first_frame, fps, output, scratch_dir, progress, conf
                     else time_s + 1 / fps
                 )
             result = model.track(
-                source=frame, tracker="botsort.yaml", persist=True, conf=confidence,
+                source=frame, tracker=str(tracker_path), persist=True, conf=detector_floor,
                 iou=0.50, imgsz=image_size, verbose=False, device="cpu"
             )[0]
             if guardrail_tracker is None:
                 _record_frame(result, frame, time_s, tracks, frame_counts, scratch_dir)
                 annotated = result.plot()
             else:
-                rails, tracked_rails = guardrail_tracker.track(frame, base_boxes, confidence, image_size)
+                rails, tracked_rails = guardrail_tracker.track(frame, base_boxes, rail_score, image_size)
                 if result.boxes is not None:
                     result = result[result.boxes.cls != GUARDRAIL_CLASS_ID]
                 _record_frame(result, frame, time_s, tracks, frame_counts, scratch_dir)
@@ -342,6 +373,7 @@ def process_video(
     confidence: float = DEFAULT_CONFIDENCE,
     image_size: int = DEFAULT_INFERENCE_SIZE,
     progress: Callable[[int, int], None] | None = None,
+    settings: SurveySettings = SurveySettings(),
 ) -> VideoResult:
     """Make a browser-playable annotated video and evidence for human review."""
     validate_confidence(confidence)
@@ -374,12 +406,12 @@ def process_video(
             scratch_dir = Path(staging)
             temp_output = scratch_dir / "annotated.mp4"
             tracks, frame_counts, frames_processed = _encode_video(
-                capture, frame, fps, temp_output, scratch_dir, progress, confidence, image_size
+                capture, frame, fps, temp_output, scratch_dir, progress, confidence, image_size, settings
             )
             _check_video_output(temp_output, "annotated video")
-            candidates = _finalize_candidates(tracks, evidence_dir)
+            candidates = _finalize_candidates(tracks, evidence_dir, settings)
             temp_output.rename(annotated_path)
-        return VideoResult(annotated_path, candidates, frame_counts, frames_processed, fps, image_size)
+        return VideoResult(annotated_path, candidates, frame_counts, frames_processed, fps, image_size, settings)
     except BaseException:
         shutil.rmtree(evidence_dir, ignore_errors=True)
         raise

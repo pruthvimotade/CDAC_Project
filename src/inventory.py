@@ -40,6 +40,7 @@ class AssetCandidate:
     hits: int
     evidence_path: Path
     placement: AssetPlacement | None = None
+    source_track_ids: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -102,11 +103,13 @@ def inventory_csv(
     """Write candidate rows or confirmed assets, using paths relative to the survey."""
     buffer = StringIO(newline="")
     writer = csv.writer(buffer, lineterminator="\n")
-    writer.writerow(INVENTORY_COLUMNS + PLACEMENT_COLUMNS)
+    candidates = list(candidates)
+    include_sources = any(c.source_track_ids for c in candidates)
+    writer.writerow(INVENTORY_COLUMNS + PLACEMENT_COLUMNS + (("source_track_ids",) if include_sources else ()))
     for candidate, review, class_name in _reviewed_candidates(candidates, reviews):
         if confirmed_only and review.status != "confirmed":
             continue
-        writer.writerow((
+        row = (
             candidate.candidate_id,
             class_name,
             candidate.class_name,
@@ -122,5 +125,9 @@ def inventory_csv(
             f"{candidate.placement.time_s:.3f}"
             if candidate.placement is not None and candidate.placement.time_s is not None else "",
             candidate.placement.road_side if candidate.placement is not None else "",
-        ))
+        )
+        if include_sources:
+            ids = candidate.source_track_ids or (candidate.track_id,)
+            row += ("|".join(map(str, ids)),)
+        writer.writerow(row)
     return buffer.getvalue()

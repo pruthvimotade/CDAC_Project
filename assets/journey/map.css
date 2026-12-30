@@ -27,20 +27,20 @@ button:disabled { opacity: 0.5; cursor: default; }
 }
 .map-bar { justify-content: space-between; }
 .segmented, .map-actions { display: flex; gap: 4px; }
-.segmented button[aria-pressed=true], .primary { color: white; border-color: #1662d8; background: #1662d8; }
+.segmented button[aria-pressed=true], .primary { color: white; border-color: #086861; background: #086861; }
 #map { height: 426px; min-height: 300px; background: #eff1ec; border-block: 1px solid #d7e2e6; }
 #survey:fullscreen { border: 0; border-radius: 0; overflow: auto; }
 #survey:fullscreen #map { height: 61vh; }
 .route-controls { font-size: 12px; color: #41576f; border-bottom: 1px solid #e3ebf3; }
 .route-controls label, .playback > label:not(.timeline) { display: flex; align-items: center; gap: 5px; }
-.swatch { display: inline-block; width: 20px; border-top: 3px solid #176bf0; border-radius: 2px; }
+.swatch { display: inline-block; width: 20px; border-top: 3px solid #0064d2; border-radius: 2px; }
 .swatch.raw { border-top: 2px dashed #b23b42; }
 #route-info { margin-left: auto; }
 .playback { background: #f4f8fd; border-bottom: 1px solid #d7e5f3; }
 .timeline { flex: 1 1 220px; display: flex; flex-direction: column; min-width: 135px; }
 .timeline span { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 output { font-variant-numeric: tabular-nums; white-space: nowrap; }
-#seek { width: 100%; accent-color: #1662d8; }
+#seek { width: 100%; accent-color: #086861; }
 .speed-control { font-size: 12px; }
 select { border: 1px solid #d7e2ec; background: #fff; color: #18364f; border-radius: 7px; padding: 4px 5px; }
 .vehicle-speed { min-width: 66px; font-weight: 650; }
@@ -125,3 +125,14 @@ select { border: 1px solid #d7e2ec; background: #fff; color: #18364f; border-rad
   .inventory { grid-template-columns: 1fr; }
   .inventory section + section { border-left: 0; border-top: 1px solid #e3ebf3; }
 }
+
+#map { background: #f1f4f3; }
+@media (min-width: 601px) { #map { height: 480px; } }
+.map-bar, .playback { background: #f5faf9; }
+.map-bar button, .playback button { border-radius: 9px; font-weight: 600; }
+#survey input { accent-color: #086861; }
+#map .leaflet-bar { border: none; border-radius: 10px; overflow: hidden; box-shadow: 0 2px 10px #163c4833; }
+#map .leaflet-popup-content-wrapper { border-radius: 14px; box-shadow: 0 4px 20px #163c4833; }
+#map .map-label { color: #273d53; font-weight: 600; text-shadow: 0 0 3px white, 1px 1px white, -1px -1px white; }
+#map .map-label.locality { color: #113056; font-size: 14px; }
+.route-controls label[hidden], .map-bar button[hidden] { display:none; }

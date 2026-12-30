@@ -39,6 +39,14 @@ class PlacementEvidence:
             self.closest_bottom = bottom_fraction
             self.closest_time_s = time_s
 
+    def combine(self, other: "PlacementEvidence") -> None:
+        if other.closest_bottom > self.closest_bottom:
+            self.closest_bottom = other.closest_bottom
+            self.closest_time_s = other.closest_time_s
+        self.pole_samples += other.pole_samples
+        self.left_samples += other.left_samples
+        self.right_samples += other.right_samples
+
     def estimate(self) -> AssetPlacement | None:
         side: RoadSide = "unknown"
         if self.pole_samples >= 3:

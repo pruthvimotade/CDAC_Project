@@ -146,6 +146,8 @@ def read_saved_candidates(path: Path) -> list[AssetCandidate]:
                     float(row["first_seen_s"]), float(row["last_seen_s"]), float(row["best_time_s"]),
                     float(row["detection_confidence"]), int(row["tracked_frames"]), evidence,
                     _saved_placement(row),
+                    tuple(map(int, row["source_track_ids"].split("|")))
+                    if "|" in (row.get("source_track_ids") or "") else (),
                 ))
             except (TypeError, ValueError) as error:
                 raise ValueError(f"Invalid saved candidate at line {reader.line_num}.") from error
