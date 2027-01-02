@@ -105,7 +105,10 @@ def run_survey(uploaded: UploadedFile, confidence: float,
             input_path,
             run_path,
             confidence=confidence,
-            image_size=960,
+            # 640 is the project's supported default and is materially faster
+            # on Streamlit's free CPU.  The advanced setting remains available
+            # in the processor for deliberate high-resolution runs.
+            image_size=640,
             progress=update_progress,
             settings=settings,
         )

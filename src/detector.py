@@ -170,7 +170,10 @@ class GuardrailVideoTracker:
             rail_boxes = torch.cat((rail_boxes, fallback))
 
         h, w = frame.shape[:2]
-        if w >= 640 and h >= 360:
+        # The extra mirrored/cropped searches are useful for difficult rails,
+        # but they add several CPU model passes per frame. Keep the normal
+        # survey fast and opt into them only with the explicit recovery toggle.
+        if self.settings.recover_rails and w >= 640 and h >= 360:
             proposals.extend(self._extra_rails(frame, threshold))
         # Apply exclusions to every source before it can confirm a later box.
         def allowed(row):
